@@ -1,0 +1,26 @@
+<annotation>
+	<folder>resized</folder>
+	<filename>26513366c3ef6a08_output.jpg</filename>
+	<path>E:\Newstair\New Gdown images\resized\26513366c3ef6a08_output.jpg</path>
+	<source>
+		<database>Unknown</database>
+	</source>
+	<size>
+		<width>227</width>
+		<height>227</height>
+		<depth>3</depth>
+	</size>
+	<segmented>0</segmented>
+	<object>
+		<name>downstair</name>
+		<pose>Unspecified</pose>
+		<truncated>0</truncated>
+		<difficult>0</difficult>
+		<bndbox>
+			<xmin>26</xmin>
+			<ymin>104</ymin>
+			<xmax>190</xmax>
+			<ymax>191</ymax>
+		</bndbox>
+	</object>
+</annotation>

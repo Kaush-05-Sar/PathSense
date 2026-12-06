@@ -1,0 +1,26 @@
+<annotation>
+	<folder>up</folder>
+	<filename>IMG_20210920_155334_output.jpg</filename>
+	<path>E:\Newstair\downstair attachment\resized\up\IMG_20210920_155334_output.jpg</path>
+	<source>
+		<database>Unknown</database>
+	</source>
+	<size>
+		<width>227</width>
+		<height>227</height>
+		<depth>3</depth>
+	</size>
+	<segmented>0</segmented>
+	<object>
+		<name>upstair</name>
+		<pose>Unspecified</pose>
+		<truncated>0</truncated>
+		<difficult>0</difficult>
+		<bndbox>
+			<xmin>4</xmin>
+			<ymin>104</ymin>
+			<xmax>219</xmax>
+			<ymax>219</ymax>
+		</bndbox>
+	</object>
+</annotation>

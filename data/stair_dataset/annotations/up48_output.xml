@@ -1,0 +1,26 @@
+<annotation>
+	<folder>resized</folder>
+	<filename>up48_output.jpg</filename>
+	<path>E:\Newstair\to new label\uptest\to resize 227x227 uptest\train\up\resized\up48_output.jpg</path>
+	<source>
+		<database>Unknown</database>
+	</source>
+	<size>
+		<width>227</width>
+		<height>227</height>
+		<depth>3</depth>
+	</size>
+	<segmented>0</segmented>
+	<object>
+		<name>upstair</name>
+		<pose>Unspecified</pose>
+		<truncated>0</truncated>
+		<difficult>0</difficult>
+		<bndbox>
+			<xmin>19</xmin>
+			<ymin>84</ymin>
+			<xmax>207</xmax>
+			<ymax>179</ymax>
+		</bndbox>
+	</object>
+</annotation>

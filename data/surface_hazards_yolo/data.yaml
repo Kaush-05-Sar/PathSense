@@ -1,0 +1,8 @@
+path: C:/Users/Kaushiki/Documents/Documents/College/7th semester/PathSense/data/surface_hazards_yolo
+train: images/train
+val: images/val
+test: images/test
+nc: 2
+names:
+0: pothole
+1: crack

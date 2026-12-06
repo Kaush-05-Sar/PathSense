@@ -1,0 +1,7 @@
+path: C:/Users/Kaushiki/Documents/Documents/College/7th semester/PathSense/data/stair_yolo
+train: images/train
+val: images/val
+
+names:
+  0: upstair
+  1: downstair

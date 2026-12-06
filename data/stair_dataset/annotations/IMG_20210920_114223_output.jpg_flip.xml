@@ -1,0 +1,26 @@
+<annotation>
+	<folder>okdowndataset</folder>
+	<filename>IMG_20210920_114223_output.jpg_flip.png</filename>
+	<path>E:\Newstair\All ok dataset\okdowndataset\IMG_20210920_114223_output.jpg_flip.png</path>
+	<source>
+		<database>Unknown</database>
+	</source>
+	<size>
+		<width>391</width>
+		<height>392</height>
+		<depth>3</depth>
+	</size>
+	<segmented>0</segmented>
+	<object>
+		<name>downstair</name>
+		<pose>Unspecified</pose>
+		<truncated>0</truncated>
+		<difficult>0</difficult>
+		<bndbox>
+			<xmin>84</xmin>
+			<ymin>217</ymin>
+			<xmax>336</xmax>
+			<ymax>335</ymax>
+		</bndbox>
+	</object>
+</annotation>

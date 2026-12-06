@@ -1,0 +1,26 @@
+<annotation>
+	<folder>okdowndataset</folder>
+	<filename>IMG-20210903-WA0013_output_output.jpg</filename>
+	<path>E:\Newstair\All ok dataset\okdowndataset\IMG-20210903-WA0013_output_output.jpg</path>
+	<source>
+		<database>Unknown</database>
+	</source>
+	<size>
+		<width>227</width>
+		<height>227</height>
+		<depth>3</depth>
+	</size>
+	<segmented>0</segmented>
+	<object>
+		<name>downstair</name>
+		<pose>Unspecified</pose>
+		<truncated>0</truncated>
+		<difficult>0</difficult>
+		<bndbox>
+			<xmin>57</xmin>
+			<ymin>141</ymin>
+			<xmax>174</xmax>
+			<ymax>184</ymax>
+		</bndbox>
+	</object>
+</annotation>

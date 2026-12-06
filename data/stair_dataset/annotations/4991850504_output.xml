@@ -1,0 +1,26 @@
+<annotation>
+	<folder>newxmllabels</folder>
+	<filename>4991850504_output.jpg</filename>
+	<path>E:\Newstair\Internet\newxmllabels\4991850504_output.jpg</path>
+	<source>
+		<database>Unknown</database>
+	</source>
+	<size>
+		<width>227</width>
+		<height>227</height>
+		<depth>3</depth>
+	</size>
+	<segmented>0</segmented>
+	<object>
+		<name>upstair</name>
+		<pose>Unspecified</pose>
+		<truncated>0</truncated>
+		<difficult>0</difficult>
+		<bndbox>
+			<xmin>40</xmin>
+			<ymin>121</ymin>
+			<xmax>216</xmax>
+			<ymax>205</ymax>
+		</bndbox>
+	</object>
+</annotation>

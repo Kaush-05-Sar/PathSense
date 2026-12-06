@@ -1,0 +1,26 @@
+<annotation>
+	<folder>New folder</folder>
+	<filename>20d0638b20f223ab_output.jpg</filename>
+	<path>E:\Newstair\New k dataset\stairdataset\New folder\20d0638b20f223ab_output.jpg</path>
+	<source>
+		<database>Unknown</database>
+	</source>
+	<size>
+		<width>227</width>
+		<height>227</height>
+		<depth>3</depth>
+	</size>
+	<segmented>0</segmented>
+	<object>
+		<name>upstair</name>
+		<pose>Unspecified</pose>
+		<truncated>1</truncated>
+		<difficult>0</difficult>
+		<bndbox>
+			<xmin>93</xmin>
+			<ymin>167</ymin>
+			<xmax>215</xmax>
+			<ymax>227</ymax>
+		</bndbox>
+	</object>
+</annotation>

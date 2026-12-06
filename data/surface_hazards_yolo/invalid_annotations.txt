@@ -1,0 +1,1 @@
+vlcsnap-00058.txt, line 2: Zero or negative bounding-box dimension

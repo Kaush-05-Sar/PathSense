@@ -1,0 +1,26 @@
+<annotation>
+	<folder>okdowndataset</folder>
+	<filename>4069560190_output_output.jpg</filename>
+	<path>E:\Newstair\All ok dataset\okdowndataset\4069560190_output_output.jpg</path>
+	<source>
+		<database>Unknown</database>
+	</source>
+	<size>
+		<width>227</width>
+		<height>227</height>
+		<depth>3</depth>
+	</size>
+	<segmented>0</segmented>
+	<object>
+		<name>downstair</name>
+		<pose>Unspecified</pose>
+		<truncated>0</truncated>
+		<difficult>0</difficult>
+		<bndbox>
+			<xmin>115</xmin>
+			<ymin>139</ymin>
+			<xmax>207</xmax>
+			<ymax>201</ymax>
+		</bndbox>
+	</object>
+</annotation>
