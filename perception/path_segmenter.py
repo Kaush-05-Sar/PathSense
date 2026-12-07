@@ -16,10 +16,12 @@ class PathSegmenter:
     def __init__(
         self,
         model_name="nvidia/segformer-b0-finetuned-ade-512-512",
-        device="cpu"
+        device="cpu",
+        input_size=256
     ):
 
         self.device = torch.device(device)
+        self.input_size = input_size
 
         print("Loading PathSense PathSegmenter...")
 
@@ -245,10 +247,14 @@ class PathSegmenter:
         # IMAGE PREPROCESSING
         # -----------------------------------------
 
-        inputs = self.processor(
-            images=frame_rgb,
-            return_tensors="pt"
-        )
+        processor_kwargs = {"images": frame_rgb, "return_tensors": "pt"}
+        if self.input_size is not None:
+            processor_kwargs["size"] = {
+                "height": self.input_size,
+                "width": self.input_size
+            }
+
+        inputs = self.processor(**processor_kwargs)
 
         inputs = {
             key: value.to(self.device)

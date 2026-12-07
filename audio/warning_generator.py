@@ -4,62 +4,85 @@ class WarningGenerator:
     def __init__(self):
         print("Warning generator initialized.")
 
-    def generate(self, obj):
-
-        label = obj["label"]
-
-        # Get position information from SpatialAnalyzer.
-        horizontal = obj.get("horizontal_position", "unknown")
+    @staticmethod
+    def classify_distance(obj):
+        relative_size = obj.get("relative_size", 0.0)
         vertical = obj.get("vertical_position", "unknown")
 
-        # Construct a natural position description.
-        if horizontal == "unknown":
-            position = vertical
-        elif vertical == "unknown":
-            position = horizontal
-        else:
-            position = f"{vertical} {horizontal}"
+        if relative_size >= 0.08 or (relative_size >= 0.05 and vertical == "lower"):
+            return "very near"
+        if relative_size >= 0.025 or vertical == "lower":
+            return "near"
+        if relative_size >= 0.008:
+            return "ahead"
+        return "far"
 
-        priority = obj["priority"]
+    @staticmethod
+    def describe_side(obj, distance):
+        horizontal = obj.get("horizontal_position", "unknown")
+        vertical = obj.get("vertical_position", "unknown")
+        relative_size = obj.get("relative_size", 0.0)
 
-        # Get movement information from MotionAnalyzer.
+        is_beside = (
+            horizontal in ("left", "right")
+            and distance in ("very near", "near")
+            and (vertical == "lower" or relative_size >= 0.04)
+        )
+
+        if is_beside:
+            return f"beside you on the {horizontal}"
+        if horizontal == "left":
+            return "on your left"
+        if horizontal == "right":
+            return "on your right"
+        if horizontal == "centre":
+            return "in front"
+        return ""
+
+    @staticmethod
+    def describe_motion(obj):
         motion = obj.get("motion_status", "unknown")
         direction = obj.get("direction", "unknown")
 
-        # Describe object movement.
         if motion == "moving":
-
+            if direction == "approaching":
+                return "approaching"
+            if direction == "moving_away":
+                return "moving away"
+            if direction == "lateral":
+                dx = obj.get("horizontal_motion", 0.0)
+                if dx > 0:
+                    return "moving right"
+                if dx < 0:
+                    return "moving left"
+                return "moving across"
             if direction == "uncertain":
-                movement_description = "moving, direction uncertain"
+                return "moving"
+            if direction != "unknown":
+                return f"moving {direction}"
+            return "moving"
 
-            elif direction != "unknown":
-                movement_description = f"moving {direction}"
+        if motion == "stationary":
+            return "stationary"
 
-            else:
-                movement_description = "moving"
+        return ""
 
-        elif motion == "stationary":
+    def generate(self, obj, allow_low=False):
 
-            movement_description = "stationary"
+        priority = obj.get("priority", "low")
+        if priority == "low" and not allow_low:
+            return None
 
-        else:
+        label = obj["label"]
+        distance = obj.get("distance_label") or self.classify_distance(obj)
+        side = self.describe_side(obj, distance)
+        movement = self.describe_motion(obj)
 
-            movement_description = "movement unknown"
+        parts = [label, distance]
+        if side:
+            parts.append(side)
+        if movement:
+            parts.append(movement)
 
-        # Generate warning according to priority.
-        if priority == "high":
-
-            return (
-                f"High priority alert. "
-                f"{label} detected near the {position}, "
-                f"{movement_description}."
-            )
-
-        elif priority == "medium":
-
-            return (
-                f"Notice. {label} detected near the {position}, "
-                f"{movement_description}."
-            )
-
-        return None
+        prefix = "Alert. " if priority == "high" else ""
+        return f"{prefix}{', '.join(parts)}."

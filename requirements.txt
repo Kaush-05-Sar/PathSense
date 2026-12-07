@@ -4,3 +4,5 @@ torch
 torchvision
 numpy
 pyttsx3
+transformers
+lap

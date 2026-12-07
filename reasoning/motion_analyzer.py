@@ -104,8 +104,12 @@ class MotionAnalyzer:
             if track_id is None or bbox is None:
 
                 object_data["motion"] = "unknown"
+                object_data["motion_status"] = "unknown"
+                object_data["direction"] = "unknown"
+                object_data["motion_direction"] = "unknown"
                 object_data["displacement"] = 0.0
                 object_data["speed"] = 0.0
+                object_data["image_speed_px_s"] = 0.0
 
                 analyzed_objects.append(object_data)
 
@@ -118,8 +122,12 @@ class MotionAnalyzer:
             if previous is None:
 
                 object_data["motion"] = "unknown"
+                object_data["motion_status"] = "unknown"
+                object_data["direction"] = "unknown"
+                object_data["motion_direction"] = "unknown"
                 object_data["displacement"] = 0.0
                 object_data["speed"] = 0.0
+                object_data["image_speed_px_s"] = 0.0
 
             else:
 
@@ -152,17 +160,29 @@ class MotionAnalyzer:
                     displacement
                 )
 
+                rounded_speed = round(speed, 2)
+                if movement == "stationary":
+                    motion_status = "stationary"
+                    direction = "unknown"
+                elif movement == "unknown":
+                    motion_status = "unknown"
+                    direction = "unknown"
+                else:
+                    motion_status = "moving"
+                    direction = movement
+
                 object_data["motion"] = movement
+                object_data["motion_status"] = motion_status
+                object_data["direction"] = direction
+                object_data["motion_direction"] = movement
 
                 object_data["displacement"] = round(
                     displacement,
                     2
                 )
 
-                object_data["speed"] = round(
-                    speed,
-                    2
-                )
+                object_data["speed"] = rounded_speed
+                object_data["image_speed_px_s"] = rounded_speed
 
                 object_data["horizontal_motion"] = dx
 

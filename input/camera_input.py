@@ -2,12 +2,15 @@
 import cv2
 import time
 import sys
+import threading
 from pathlib import Path
 
 
 class VideoInput:
 
     def __init__(self, source):
+
+        self.is_webcam = isinstance(source, int)
 
         # Open video file or webcam
         self.capture = cv2.VideoCapture(source)
@@ -17,12 +20,69 @@ class VideoInput:
                 f"Could not open video source: {source}"
             )
 
+        if self.is_webcam:
+            # Minimize OpenCV internal buffering to avoid stale frames.
+            self.capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
         self.frame_id = 0
         self.start_time = time.perf_counter()
 
+        self._lock = threading.Lock()
+        self._frame_event = threading.Event()
+        self._running = False
+        self._latest_frame = None
+        self._latest_frame_id = 0
+        self._latest_timestamp = 0.0
+        self._stream_ended = False
+        self._capture_thread = None
+
+        if self.is_webcam:
+            self._running = True
+            self._capture_thread = threading.Thread(
+                target=self._capture_loop,
+                daemon=True
+            )
+            self._capture_thread.start()
+
         print("Video source opened successfully.")
 
+    def _capture_loop(self):
+
+        while self._running:
+            success, frame = self.capture.read()
+
+            if not success:
+                with self._lock:
+                    self._stream_ended = True
+                self._frame_event.set()
+                break
+
+            now = time.perf_counter() - self.start_time
+
+            with self._lock:
+                self.frame_id += 1
+                self._latest_frame = frame
+                self._latest_frame_id = self.frame_id
+                self._latest_timestamp = now
+
+            self._frame_event.set()
+
     def read(self):
+
+        if self.is_webcam:
+            if not self._frame_event.wait(timeout=1.0):
+                return None, None, None
+
+            with self._lock:
+                if self._stream_ended or self._latest_frame is None:
+                    return None, None, None
+
+                frame = self._latest_frame.copy()
+                frame_id = self._latest_frame_id
+                timestamp = self._latest_timestamp
+                self._frame_event.clear()
+
+            return frame, frame_id, timestamp
 
         success, frame = self.capture.read()
 
@@ -39,6 +99,12 @@ class VideoInput:
         return frame, self.frame_id, timestamp
 
     def release(self):
+
+        self._running = False
+        self._frame_event.set()
+
+        if self._capture_thread is not None:
+            self._capture_thread.join(timeout=1.0)
 
         self.capture.release()
         cv2.destroyAllWindows()

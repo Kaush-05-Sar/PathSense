@@ -2,6 +2,7 @@
 import cv2
 import sys
 import time
+import threading
 
 # --------------------------------------------------
 # MODULE IMPORTS
@@ -54,6 +55,7 @@ SURFACE_MODEL = (
 SURFACE_CONFIDENCE_THRESHOLD = 0.35
 
 IMAGE_SIZE = 640
+WEBCAM_IMAGE_SIZE = 320
 
 ALERT_COOLDOWN = 4.0
 
@@ -414,6 +416,331 @@ def announce_stair_warnings(
 
 
 # --------------------------------------------------
+# REAL-TIME PERCEPTION & RENDERING HELPERS
+# --------------------------------------------------
+
+def run_perception_pipeline(
+    frame_rgb,
+    frame_bgr,
+    timestamp,
+    object_tracker,
+    path_segmenter,
+    stair_detector,
+    surface_hazard_detector,
+    free_space_analyzer,
+    path_obstacle_analyzer,
+    spatial_analyzer,
+    motion_analyzer,
+    scene_builder,
+    hazard_prioritizer,
+    warning_generator,
+    alert_manager,
+    speech_worker,
+    last_stair_alert,
+    last_surface_alert
+):
+    tracked_objects = object_tracker.track(frame_rgb)
+    path_data = path_segmenter.segment(frame_rgb)
+    stair_detections = stair_detector.detect(frame_bgr)
+    surface_hazards = surface_hazard_detector.detect(frame_bgr)
+
+    free_space_data = free_space_analyzer.analyze(
+        walkable_mask=path_data["walkable_mask"],
+        tracked_objects=tracked_objects
+    )
+
+    path_obstacle_data = path_obstacle_analyzer.analyze(
+        tracked_objects=tracked_objects,
+        corridor=free_space_data["corridor"]
+    )
+
+    spatial_objects = spatial_analyzer.analyze(
+        tracked_objects,
+        frame_rgb.shape
+    )
+
+    motion_objects = motion_analyzer.analyze(
+        spatial_objects,
+        timestamp
+    )
+
+    scene = scene_builder.build(
+        timestamp=timestamp,
+        objects=motion_objects,
+        frame_shape=frame_rgb.shape,
+        walkable_area=path_data["walkable_mask"],
+        walkable_area_ratio=path_data["walkable_area_ratio"],
+        corridor=free_space_data["corridor"],
+        path_direction=free_space_data["direction"]
+    )
+
+    scene["free_space_mask"] = free_space_data["free_space_mask"]
+    scene["free_space_ratio"] = free_space_data["free_space_ratio"]
+    scene["path_obstacles"] = path_obstacle_data
+    scene["stair_detections"] = stair_detections
+    scene["surface_hazards"] = surface_hazards
+
+    hazard_objects = hazard_prioritizer.analyze(
+        scene["objects"],
+        frame_rgb.shape,
+        timestamp
+    )
+    scene["hazards"] = hazard_objects
+
+    active_track_ids = {
+        obj["track_id"]
+        for obj in scene["hazards"]
+        if obj.get("track_id") is not None
+    }
+    alert_manager.prune_missing(active_track_ids)
+
+    previous_target_id = speech_worker.active_target_id
+    if (
+        previous_target_id is not None
+        and previous_target_id not in active_track_ids
+    ):
+        # Stop alerting immediately when the previous obstacle leaves the frame.
+        speech_worker.cancel(target_id=previous_target_id)
+        previous_target_id = None
+
+    if scene["hazards"]:
+        # Focus on the nearest-proximity obstacle in the current frame.
+        nearest_hazard = max(
+            scene["hazards"],
+            key=lambda h: (
+                h.get("proximity_score", 0.0),
+                h.get("relative_size", 0.0),
+                h.get("hazard_score", 0.0)
+            )
+        )
+        nearest_hazard["distance_label"] = warning_generator.classify_distance(
+            nearest_hazard
+        )
+        nearest_id = nearest_hazard.get("track_id")
+        is_new_focus = nearest_id != previous_target_id
+
+        warning = warning_generator.generate(
+            nearest_hazard,
+            allow_low=True
+        )
+        if warning is not None:
+            should_speak = alert_manager.should_announce(
+                nearest_hazard,
+                timestamp,
+                force=is_new_focus
+            )
+            if should_speak:
+                speech_worker.announce(
+                    warning,
+                    target_id=nearest_id,
+                    interrupt=is_new_focus
+                )
+
+    announce_stair_warnings(
+        stair_detections=scene["stair_detections"],
+        speech_worker=speech_worker,
+        timestamp=timestamp,
+        last_stair_alert=last_stair_alert
+    )
+
+    announce_surface_hazards(
+        detections=scene["surface_hazards"],
+        speech_worker=speech_worker,
+        timestamp=timestamp,
+        last_surface_alert=last_surface_alert
+    )
+
+    return {
+        "tracked_objects": tracked_objects,
+        "path_data": path_data,
+        "free_space_data": free_space_data,
+        "path_obstacle_data": path_obstacle_data,
+        "stair_detections": stair_detections,
+        "surface_hazards": surface_hazards,
+        "scene": scene
+    }
+
+
+def render_display_frame(display_frame, results):
+    if results is None:
+        return display_frame
+
+    path_data = results["path_data"]
+    free_space_data = results["free_space_data"]
+    tracked_objects = results["tracked_objects"]
+    path_obstacle_data = results["path_obstacle_data"]
+    stair_detections = results["stair_detections"]
+    surface_hazards = results["surface_hazards"]
+    scene = results["scene"]
+
+    display_frame = draw_mask_overlay(
+        display_frame,
+        path_data["walkable_mask"],
+        (0, 200, 0),
+        alpha=0.25
+    )
+
+    display_frame = draw_mask_overlay(
+        display_frame,
+        free_space_data["free_space_mask"],
+        (255, 255, 0),
+        alpha=0.15
+    )
+
+    display_frame = draw_corridor(
+        display_frame,
+        free_space_data["corridor"]
+    )
+
+    display_frame = draw_tracked_objects(
+        display_frame,
+        tracked_objects
+    )
+
+    display_frame = draw_path_relationships(
+        display_frame,
+        path_obstacle_data
+    )
+
+    display_frame = draw_hazard_information(
+        display_frame,
+        scene["hazards"]
+    )
+
+    display_frame = draw_stair_detections(
+        display_frame,
+        scene["stair_detections"]
+    )
+
+    display_frame = draw_surface_hazards(
+        display_frame,
+        scene["surface_hazards"]
+    )
+
+    path_direction = path_data["path_direction"]
+    free_direction = free_space_data["direction"]
+    walkable_ratio = path_data["walkable_area_ratio"]
+    free_ratio = free_space_data["free_space_ratio"]
+
+    cv2.putText(
+        display_frame,
+        f"Walkable direction: {path_direction}",
+        (15, 30),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.55,
+        (255, 255, 255),
+        2
+    )
+
+    cv2.putText(
+        display_frame,
+        f"Free-space direction: {free_direction}",
+        (15, 60),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.55,
+        (255, 255, 255),
+        2
+    )
+
+    cv2.putText(
+        display_frame,
+        f"Walkable ratio: {walkable_ratio:.2f}",
+        (15, 90),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.55,
+        (255, 255, 255),
+        2
+    )
+
+    cv2.putText(
+        display_frame,
+        f"Free-space ratio: {free_ratio:.2f}",
+        (15, 120),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.55,
+        (255, 255, 255),
+        2
+    )
+
+    cv2.putText(
+        display_frame,
+        f"Stairs detected: {len(stair_detections)}",
+        (15, 150),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.55,
+        (0, 165, 255),
+        2
+    )
+
+    cv2.putText(
+        display_frame,
+        f"Surface hazards: {len(surface_hazards)}",
+        (15, 180),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.55,
+        (0, 0, 255),
+        2
+    )
+
+    return display_frame
+
+
+class PerceptionWorker:
+    """Runs perception and reasoning on the latest frame asynchronously."""
+
+    def __init__(self, pipeline_kwargs):
+        self.pipeline_kwargs = pipeline_kwargs
+        self._lock = threading.Lock()
+        self._new_frame_event = threading.Event()
+        self._pending_frame = None
+        self._latest_results = None
+        self._running = True
+        self._thread = threading.Thread(
+            target=self._run,
+            daemon=True
+        )
+        self._thread.start()
+
+    def submit(self, frame_rgb, frame_bgr, timestamp):
+        with self._lock:
+            self._pending_frame = (frame_rgb, frame_bgr, timestamp)
+        self._new_frame_event.set()
+
+    def get_latest_results(self):
+        with self._lock:
+            return self._latest_results
+
+    def _run(self):
+        while self._running:
+            if not self._new_frame_event.wait(timeout=0.2):
+                continue
+
+            with self._lock:
+                item = self._pending_frame
+                self._pending_frame = None
+                self._new_frame_event.clear()
+
+            if item is None:
+                continue
+
+            frame_rgb, frame_bgr, timestamp = item
+            results = run_perception_pipeline(
+                frame_rgb=frame_rgb,
+                frame_bgr=frame_bgr,
+                timestamp=timestamp,
+                **self.pipeline_kwargs
+            )
+
+            with self._lock:
+                self._latest_results = results
+
+    def stop(self):
+        self._running = False
+        self._new_frame_event.set()
+        self._thread.join(timeout=2.0)
+
+
+# --------------------------------------------------
 # MAIN APPLICATION
 # --------------------------------------------------
 
@@ -428,6 +755,8 @@ def main():
     else:
         source = 0
 
+    is_webcam = isinstance(source, int)
+
     video = VideoInput(source)
 
     print("\nInitializing PathSense...")
@@ -439,7 +768,7 @@ def main():
     frame_processor = FrameProcessor(
         target_width=FRAME_WIDTH,
         target_height=FRAME_HEIGHT,
-        sample_interval=SAMPLE_INTERVAL
+        sample_interval=1 if is_webcam else SAMPLE_INTERVAL
     )
 
     # ----------------------------------------------
@@ -449,7 +778,7 @@ def main():
     object_tracker = ObjectTracker(
         model_path=YOLO_MODEL,
         confidence_threshold=CONFIDENCE_THRESHOLD,
-        image_size=IMAGE_SIZE
+        image_size=WEBCAM_IMAGE_SIZE if is_webcam else IMAGE_SIZE
     )
 
     # ----------------------------------------------
@@ -538,6 +867,30 @@ def main():
     print("Surface hazard detection enabled (experimental).")
     print("Press Q to exit.\n")
 
+    pipeline_kwargs = {
+        "object_tracker": object_tracker,
+        "path_segmenter": path_segmenter,
+        "stair_detector": stair_detector,
+        "surface_hazard_detector": surface_hazard_detector,
+        "free_space_analyzer": free_space_analyzer,
+        "path_obstacle_analyzer": path_obstacle_analyzer,
+        "spatial_analyzer": spatial_analyzer,
+        "motion_analyzer": motion_analyzer,
+        "scene_builder": scene_builder,
+        "hazard_prioritizer": hazard_prioritizer,
+        "warning_generator": warning_generator,
+        "alert_manager": alert_manager,
+        "speech_worker": speech_worker,
+        "last_stair_alert": last_stair_alert,
+        "last_surface_alert": last_surface_alert
+    }
+
+    perception_worker = (
+        PerceptionWorker(pipeline_kwargs)
+        if is_webcam
+        else None
+    )
+
     # ----------------------------------------------
     # MAIN PROCESSING LOOP
     # ----------------------------------------------
@@ -557,7 +910,7 @@ def main():
                 print("Video stream ended.")
                 break
 
-            if isinstance(source, int):
+            if is_webcam:
 
                 timestamp = (
                     time.perf_counter() - webcam_start
@@ -586,334 +939,32 @@ def main():
                 continue
 
             frame_rgb = processed_data["frame"]
-
-            timestamp = processed_data["timestamp"]
-
-            # --------------------------------------
-            # OBJECT TRACKING
-            # --------------------------------------
-
-            tracked_objects = object_tracker.track(
-                frame_rgb
-            )
-
-            # --------------------------------------
-            # WALKABLE AREA SEGMENTATION
-            # --------------------------------------
-
-            path_data = path_segmenter.segment(
-                frame_rgb
-            )
-
-            # --------------------------------------
-            # STAIR DETECTION
-            # --------------------------------------
-
-            stair_detections = stair_detector.detect(
-                frame_rgb
-            )
-
-            # --------------------------------------
-            # SURFACE HAZARD DETECTION
-            # --------------------------------------
-
-            surface_hazards = surface_hazard_detector.detect(
-                frame_rgb
-            )
-
-            # --------------------------------------
-            # FREE-SPACE ANALYSIS
-            # --------------------------------------
-
-            free_space_data = free_space_analyzer.analyze(
-                walkable_mask=path_data["walkable_mask"],
-                tracked_objects=tracked_objects
-            )
-
-            # --------------------------------------
-            # PATH-OBSTACLE ANALYSIS
-            # --------------------------------------
-
-            path_obstacle_data = path_obstacle_analyzer.analyze(
-                tracked_objects=tracked_objects,
-                corridor=free_space_data["corridor"]
-            )
-
-            # --------------------------------------
-            # SPATIAL ANALYSIS
-            # --------------------------------------
-
-            spatial_objects = spatial_analyzer.analyze(
-                tracked_objects,
-                frame_rgb.shape
-            )
-
-            # --------------------------------------
-            # MOTION ANALYSIS
-            # --------------------------------------
-
-            motion_objects = motion_analyzer.analyze(
-                spatial_objects,
-                timestamp
-            )
-
-            # --------------------------------------
-            # SCENE BUILDING
-            # --------------------------------------
-
-            scene = scene_builder.build(
-
-                timestamp=timestamp,
-
-                objects=motion_objects,
-
-                frame_shape=frame_rgb.shape,
-
-                walkable_area=path_data["walkable_mask"],
-
-                walkable_area_ratio=path_data[
-                    "walkable_area_ratio"
-                ],
-
-                corridor=free_space_data["corridor"],
-
-                path_direction=free_space_data["direction"]
-
-            )
-
-            # Store free-space information.
-            scene["free_space_mask"] = (
-                free_space_data["free_space_mask"]
-            )
-
-            scene["free_space_ratio"] = (
-                free_space_data["free_space_ratio"]
-            )
-
-            # Store object-path relationships.
-            scene["path_obstacles"] = path_obstacle_data
-
-            # Store stair detections.
-            scene["stair_detections"] = stair_detections
-            scene["surface_hazards"] = surface_hazards
-
-            # --------------------------------------
-            # HAZARD PRIORITIZATION
-            # --------------------------------------
-
-            hazard_objects = hazard_prioritizer.analyze(
-
-                scene["objects"],
-
-                frame_rgb.shape,
-
-                timestamp
-
-            )
-
-            scene["hazards"] = hazard_objects
-
-            # --------------------------------------
-            # EXISTING OBJECT AUDIO WARNINGS
-            # --------------------------------------
-
-            for hazard in scene["hazards"]:
-
-                warning = warning_generator.generate(
-                    hazard
-                )
-
-                if warning is None:
-                    continue
-
-                should_announce = alert_manager.should_announce(
-                    hazard,
-                    timestamp
-                )
-
-                if should_announce:
-
-                    speech_worker.announce(
-                        warning
-                    )
-
-            # --------------------------------------
-            # STAIR AUDIO WARNINGS
-            # --------------------------------------
-
-            announce_stair_warnings(
-                stair_detections=scene["stair_detections"],
-                speech_worker=speech_worker,
-                timestamp=timestamp,
-                last_stair_alert=last_stair_alert
-            )
-
-            # --------------------------------------
-            # SURFACE HAZARD AUDIO WARNINGS
-            # --------------------------------------
-
-            announce_surface_hazards(
-                detections=scene["surface_hazards"],
-                speech_worker=speech_worker,
-                timestamp=timestamp,
-                last_surface_alert=last_surface_alert
-            )
-
-            # --------------------------------------
-            # PREPARE DISPLAY FRAME
-            # --------------------------------------
-
-            display_frame = cv2.cvtColor(
+            frame_bgr = cv2.cvtColor(
                 frame_rgb,
                 cv2.COLOR_RGB2BGR
             )
 
-            # --------------------------------------
-            # WALKABLE AREA OVERLAY
-            # --------------------------------------
+            timestamp = processed_data["timestamp"]
 
-            display_frame = draw_mask_overlay(
-                display_frame,
-                path_data["walkable_mask"],
-                (0, 200, 0),
-                alpha=0.25
-            )
+            if is_webcam:
+                # Non-blocking: submit latest frame and render with most recent results.
+                perception_worker.submit(
+                    frame_rgb,
+                    frame_bgr,
+                    timestamp
+                )
+                results = perception_worker.get_latest_results()
+            else:
+                results = run_perception_pipeline(
+                    frame_rgb=frame_rgb,
+                    frame_bgr=frame_bgr,
+                    timestamp=timestamp,
+                    **pipeline_kwargs
+                )
 
-            # --------------------------------------
-            # FREE-SPACE OVERLAY
-            # --------------------------------------
-
-            display_frame = draw_mask_overlay(
-                display_frame,
-                free_space_data["free_space_mask"],
-                (255, 255, 0),
-                alpha=0.15
-            )
-
-            # --------------------------------------
-            # DRAW FREE-SPACE CORRIDOR
-            # --------------------------------------
-
-            display_frame = draw_corridor(
-                display_frame,
-                free_space_data["corridor"]
-            )
-
-            # --------------------------------------
-            # DRAW TRACKED OBJECTS
-            # --------------------------------------
-
-            display_frame = draw_tracked_objects(
-                display_frame,
-                tracked_objects
-            )
-
-            # --------------------------------------
-            # DRAW PATH RELATIONSHIPS
-            # --------------------------------------
-
-            display_frame = draw_path_relationships(
-                display_frame,
-                path_obstacle_data
-            )
-
-            # --------------------------------------
-            # DRAW PRIORITIZED HAZARDS
-            # --------------------------------------
-
-            display_frame = draw_hazard_information(
-                display_frame,
-                scene["hazards"]
-            )
-
-            # --------------------------------------
-            # DRAW STAIR DETECTIONS
-            # --------------------------------------
-
-            display_frame = draw_stair_detections(
-                display_frame,
-                scene["stair_detections"]
-            )
-
-            # --------------------------------------
-            # DRAW SURFACE HAZARD DETECTIONS
-            # --------------------------------------
-
-            display_frame = draw_surface_hazards(
-                display_frame,
-                scene["surface_hazards"]
-            )
-
-            # --------------------------------------
-            # DISPLAY PATH INFORMATION
-            # --------------------------------------
-
-            path_direction = path_data["path_direction"]
-
-            free_direction = free_space_data["direction"]
-
-            walkable_ratio = path_data["walkable_area_ratio"]
-
-            free_ratio = free_space_data["free_space_ratio"]
-
-            cv2.putText(
-                display_frame,
-                f"Walkable direction: {path_direction}",
-                (15, 30),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.55,
-                (255, 255, 255),
-                2
-            )
-
-            cv2.putText(
-                display_frame,
-                f"Free-space direction: {free_direction}",
-                (15, 60),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.55,
-                (255, 255, 255),
-                2
-            )
-
-            cv2.putText(
-                display_frame,
-                f"Walkable ratio: {walkable_ratio:.2f}",
-                (15, 90),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.55,
-                (255, 255, 255),
-                2
-            )
-
-            cv2.putText(
-                display_frame,
-                f"Free-space ratio: {free_ratio:.2f}",
-                (15, 120),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.55,
-                (255, 255, 255),
-                2
-            )
-
-            cv2.putText(
-                display_frame,
-                f"Stairs detected: {len(stair_detections)}",
-                (15, 150),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.55,
-                (0, 165, 255),
-                2
-            )
-
-            cv2.putText(
-                display_frame,
-                f"Surface hazards: {len(surface_hazards)}",
-                (15, 180),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.55,
-                (0, 0, 255),
-                2
+            display_frame = render_display_frame(
+                frame_bgr.copy(),
+                results
             )
 
             # --------------------------------------
@@ -939,6 +990,9 @@ def main():
         # ------------------------------------------
 
         print("\nShutting down PathSense...")
+
+        if perception_worker is not None:
+            perception_worker.stop()
 
         speech_worker.stop()
 
