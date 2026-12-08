@@ -45,7 +45,7 @@ class StructureAnalyzer:
         opened = cv2.morphologyEx(closed, cv2.MORPH_OPEN, kernel)
         return opened
 
-    def detect_walls(self, wall_mask, walkable_mask, frame_shape):
+    def detect_walls(self, wall_mask, walkable_mask, frame_shape, original_shape=None):
         """
         Extract wall/barrier regions with bounding boxes, corridor/side
         classification, and estimated distance in feet.
@@ -135,8 +135,11 @@ class StructureAnalyzer:
                 continue
 
             distance_ft = self.depth_estimator.estimate_ground_point_distance_ft(
-                y_base, height
+                y_base, height, frame_width=width, original_shape=original_shape
             )
+            area_ratio = float(area) / max(height * width, 1)
+            if y_base >= 0.90 * height and area_ratio >= 0.45:
+                distance_ft = min(distance_ft, max(1.5, 4.5 * (1.0 - 0.65 * area_ratio)))
             distance_text = self.depth_estimator.format_distance_feet(distance_ft)
 
             confidence = min(
@@ -210,6 +213,7 @@ class StructureAnalyzer:
         wall_mask,
         frame_shape,
         has_blocking_wall=False,
+        original_shape=None,
     ):
         """
         Detect left turns, right turns, T-junctions, and dead ends ahead
@@ -309,7 +313,7 @@ class StructureAnalyzer:
 
         label, direction, turn_y, conf = detected_turn
         distance_ft = self.depth_estimator.estimate_ground_point_distance_ft(
-            turn_y, height
+            turn_y, height, frame_width=width, original_shape=original_shape
         )
         distance_text = self.depth_estimator.format_distance_feet(distance_ft)
 
@@ -348,7 +352,14 @@ class StructureAnalyzer:
             col_energy = col_energy / max_e
         return col_energy
 
-    def detect_corners(self, wall_mask, walkable_mask, frame_shape, frame_bgr=None):
+    def detect_corners(
+        self,
+        wall_mask,
+        walkable_mask,
+        frame_shape,
+        frame_bgr=None,
+        original_shape=None,
+    ):
         """
         Detect convex (turning) corners where a wall ends beside open walkable
         space, and concave (inside) corners where two walls meet on a walkable floor.
@@ -386,15 +397,15 @@ class StructureAnalyzer:
         candidates = []
 
         def _has_ground_contact(cx, y_base):
-            if y_base < int(0.50 * height):
+            if y_base < int(0.68 * height):
                 return False
-            x_a = max(0, cx - 15)
-            x_b = min(width, cx + 15)
+            x_a = max(0, cx - 12)
+            x_b = min(width, cx + 12)
             y_a = max(0, y_base)
-            y_b = min(height, y_base + max(18, int(0.07 * height)))
+            y_b = min(height, y_base + max(10, int(0.03 * height)))
             if y_b <= y_a or x_b <= x_a:
                 return False
-            return float(np.mean(walk[y_a:y_b, x_a:x_b])) >= 0.35
+            return float(np.mean(walk[y_a:y_b, x_a:x_b])) >= 0.45
 
         # 1. Convex corners: wall height drops sharply into deep walkable space.
         for x in range(margin_x, width - margin_x):
@@ -491,7 +502,7 @@ class StructureAnalyzer:
             y2 = min(height, y_base)
 
             distance_ft = self.depth_estimator.estimate_ground_point_distance_ft(
-                y_base, height
+                y_base, height, frame_width=width, original_shape=original_shape
             )
             distance_text = self.depth_estimator.format_distance_feet(distance_ft)
 
@@ -519,20 +530,28 @@ class StructureAnalyzer:
         frame_shape,
         free_space_mask=None,
         frame_bgr=None,
+        original_shape=None,
     ):
         """
         Run full structural analysis for walls, turns, and corners.
         """
-        walls = self.detect_walls(wall_mask, walkable_mask, frame_shape)
+        walls = self.detect_walls(
+            wall_mask, walkable_mask, frame_shape, original_shape=original_shape
+        )
         has_blocking_wall = any(w.get("is_blocking") for w in walls)
         turns = self.detect_turns(
             walkable_mask,
             wall_mask,
             frame_shape,
             has_blocking_wall=has_blocking_wall,
+            original_shape=original_shape,
         )
         corners = self.detect_corners(
-            wall_mask, walkable_mask, frame_shape, frame_bgr=frame_bgr
+            wall_mask,
+            walkable_mask,
+            frame_shape,
+            frame_bgr=frame_bgr,
+            original_shape=original_shape,
         )
 
         return {

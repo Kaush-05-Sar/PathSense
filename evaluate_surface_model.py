@@ -7,6 +7,15 @@ from ultralytics import YOLO
 
 BASE_DIR = Path(__file__).resolve().parent
 
+V3_MODEL_PATH = (
+    BASE_DIR
+    / "runs"
+    / "detect"
+    / "surface_hazards"
+    / "yolov8n_pothole_crack_v3"
+    / "weights"
+    / "best.pt"
+)
 V2_MODEL_PATH = (
     BASE_DIR
     / "runs"
@@ -25,7 +34,11 @@ V1_MODEL_PATH = (
     / "weights"
     / "best.pt"
 )
-MODEL_PATH = V2_MODEL_PATH if V2_MODEL_PATH.exists() else V1_MODEL_PATH
+MODEL_PATH = (
+    V3_MODEL_PATH
+    if V3_MODEL_PATH.exists()
+    else (V2_MODEL_PATH if V2_MODEL_PATH.exists() else V1_MODEL_PATH)
+)
 
 DATA_YAML = (
     BASE_DIR
@@ -34,7 +47,7 @@ DATA_YAML = (
     / "data.yaml"
 )
 
-IMAGE_SIZE = 480
+IMAGE_SIZE = 640 if V3_MODEL_PATH.exists() else 480
 DEVICE = "cpu"
 
 

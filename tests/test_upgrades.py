@@ -19,9 +19,9 @@ from reasoning.spatial_analyzer import SpatialAnalyzer
 class TestDepthEstimator(unittest.TestCase):
     def setUp(self):
         self.estimator = DepthEstimator(
-            camera_height_ft=4.5,
-            camera_pitch_deg=8.0,
-            vertical_fov_deg=55.0,
+            camera_height_ft=3.5,
+            camera_pitch_deg=16.0,
+            horizontal_fov_deg=65.0,
         )
 
     def test_ground_distance_decreases_lower_in_frame(self):
@@ -30,21 +30,48 @@ class TestDepthEstimator(unittest.TestCase):
             [280, 340, 360, 380], frame_shape, label="pothole"
         )
         near_dist = self.estimator.estimate_bbox_distance_ft(
-            [260, 500, 380, 580], frame_shape, label="pothole"
+            [260, 540, 380, 620], frame_shape, label="pothole"
         )
         self.assertIsNotNone(far_dist)
         self.assertIsNotNone(near_dist)
         self.assertGreater(far_dist, near_dist)
+        self.assertLess(near_dist, 4.0)
         self.assertGreaterEqual(near_dist, 1.0)
         self.assertLessEqual(far_dist, 80.0)
 
-    def test_person_clipped_bottom_uses_height_prior(self):
+    def test_person_clipped_bottom_uses_width_prior(self):
         frame_shape = (640, 640, 3)
-        dist = self.estimator.estimate_bbox_distance_ft(
-            [200, 140, 400, 639], frame_shape, label="person"
+        # Seated/close person ~2.5 ft away on 4:3 webcam (width ~350 px, clipped bottom)
+        close_dist = self.estimator.estimate_bbox_distance_ft(
+            [145, 160, 495, 639],
+            frame_shape,
+            label="person",
+            original_shape=(480, 640),
         )
-        self.assertLessEqual(dist, 6.5)
-        self.assertGreaterEqual(dist, 1.0)
+        self.assertGreaterEqual(close_dist, 1.8)
+        self.assertLessEqual(close_dist, 3.2)
+
+        # Person ~5 ft away (width ~175 px, clipped bottom)
+        mid_dist = self.estimator.estimate_bbox_distance_ft(
+            [232, 200, 407, 639],
+            frame_shape,
+            label="person",
+            original_shape=(480, 640),
+        )
+        self.assertGreaterEqual(mid_dist, 4.2)
+        self.assertLessEqual(mid_dist, 5.8)
+
+    def test_aspect_ratio_correction_for_16_9_video(self):
+        frame_shape = (640, 640, 3)
+        # Car ~45 ft away in 1920x1080 video resized to 640x640
+        car_dist = self.estimator.estimate_bbox_distance_ft(
+            [10, 370, 90, 465],
+            frame_shape,
+            label="car",
+            original_shape=(1080, 1920),
+        )
+        self.assertGreaterEqual(car_dist, 35.0)
+        self.assertLessEqual(car_dist, 55.0)
 
     def test_format_distance_feet(self):
         self.assertEqual(DepthEstimator.format_distance_feet(1.0), "1 foot")
@@ -124,10 +151,10 @@ class TestStructureAnalyzer(unittest.TestCase):
         wall = np.zeros((self.h, self.w), dtype=np.uint8)
         bgr = np.full((self.h, self.w, 3), 180, dtype=np.uint8)
 
-        wall[40:240, 20:280] = 1
-        walkable[240:, 20:280] = 1
+        wall[40:255, 20:280] = 1
+        walkable[255:, 20:280] = 1
         walkable[120:, 280:600] = 1
-        bgr[40:240, 20:280] = 60  # Strong vertical edge at x=280.
+        bgr[40:255, 20:280] = 60  # Strong vertical edge at x=280.
 
         corners = self.analyzer.detect_corners(
             wall, walkable, (self.h, self.w, 3), frame_bgr=bgr
@@ -142,11 +169,11 @@ class TestStructureAnalyzer(unittest.TestCase):
         walkable2 = np.zeros((self.h, self.w), dtype=np.uint8)
         bgr2 = np.full((self.h, self.w, 3), 160, dtype=np.uint8)
         for x in range(40, 600):
-            y_base = 310 - int(0.32 * (x - 40)) if x < 320 else 220
+            y_base = 335 - int(0.32 * (x - 40)) if x < 320 else 250
             wall2[40:y_base, x] = 1
             walkable2[y_base:, x] = 1
-        bgr2[40:220, 40:320] = 70
-        bgr2[40:220, 320:600] = 140
+        bgr2[40:250, 40:320] = 70
+        bgr2[40:250, 320:600] = 140
 
         corners2 = self.analyzer.detect_corners(
             wall2, walkable2, (self.h, self.w, 3), frame_bgr=bgr2

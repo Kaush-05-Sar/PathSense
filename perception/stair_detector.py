@@ -32,7 +32,7 @@ class StairDetector:
         print("Device:", self.device)
         print("Classes:", self.model.names)
 
-    def detect(self, frame):
+    def detect(self, frame, original_shape=None):
 
         results = self.model.predict(
             source=frame,
@@ -71,7 +71,10 @@ class StairDetector:
                     horizontal_pos = "right"
 
                 distance_ft = self.depth_estimator.estimate_bbox_distance_ft(
-                    [x1, y1, x2, y2], frame.shape, label=label
+                    [x1, y1, x2, y2],
+                    frame.shape,
+                    label=label,
+                    original_shape=original_shape
                 )
                 distance_text = self.depth_estimator.format_distance_feet(distance_ft)
 
