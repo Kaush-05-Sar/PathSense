@@ -3,6 +3,8 @@ from ultralytics import YOLO
 from pathlib import Path
 import cv2
 
+from perception.depth_estimator import DepthEstimator
+
 
 class StairDetector:
 
@@ -10,12 +12,14 @@ class StairDetector:
         self,
         model_path="runs/detect/runs/stair/yolov8n_stairs/weights/best.pt",
         confidence_threshold=0.40,
-        device="cpu"
+        device="cpu",
+        depth_estimator=None
     ):
 
         self.model_path = Path(model_path)
         self.confidence_threshold = confidence_threshold
         self.device = device
+        self.depth_estimator = depth_estimator or DepthEstimator()
 
         if not self.model_path.exists():
             raise FileNotFoundError(
@@ -56,11 +60,33 @@ class StairDetector:
                 )
 
                 label = self.model.names[class_id]
+                frame_height, frame_width = frame.shape[:2]
+                center_x = (x1 + x2) / 2.0
+                norm_x = center_x / max(frame_width, 1)
+                if norm_x < 1.0 / 3.0:
+                    horizontal_pos = "left"
+                elif norm_x < 2.0 / 3.0:
+                    horizontal_pos = "centre"
+                else:
+                    horizontal_pos = "right"
+
+                distance_ft = self.depth_estimator.estimate_bbox_distance_ft(
+                    [x1, y1, x2, y2], frame.shape, label=label
+                )
+                distance_text = self.depth_estimator.format_distance_feet(distance_ft)
 
                 detections.append({
                     "label": label,
                     "confidence": round(confidence, 3),
-                    "bbox": [x1, y1, x2, y2]
+                    "bbox": [x1, y1, x2, y2],
+                    "horizontal_position": horizontal_pos,
+                    "distance_ft": distance_ft,
+                    "distance_m": (
+                        round(distance_ft / DepthEstimator.FEET_PER_METER, 2)
+                        if distance_ft is not None
+                        else None
+                    ),
+                    "distance_text": distance_text
                 })
 
         return detections

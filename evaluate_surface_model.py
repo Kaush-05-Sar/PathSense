@@ -1,4 +1,3 @@
-
 from pathlib import Path
 from ultralytics import YOLO
 
@@ -8,7 +7,16 @@ from ultralytics import YOLO
 
 BASE_DIR = Path(__file__).resolve().parent
 
-MODEL_PATH = (
+V2_MODEL_PATH = (
+    BASE_DIR
+    / "runs"
+    / "detect"
+    / "surface_hazards"
+    / "yolov8n_pothole_crack_v2"
+    / "weights"
+    / "best.pt"
+)
+V1_MODEL_PATH = (
     BASE_DIR
     / "runs"
     / "detect"
@@ -17,6 +25,7 @@ MODEL_PATH = (
     / "weights"
     / "best.pt"
 )
+MODEL_PATH = V2_MODEL_PATH if V2_MODEL_PATH.exists() else V1_MODEL_PATH
 
 DATA_YAML = (
     BASE_DIR
@@ -25,7 +34,7 @@ DATA_YAML = (
     / "data.yaml"
 )
 
-IMAGE_SIZE = 320
+IMAGE_SIZE = 480
 DEVICE = "cpu"
 
 
@@ -45,7 +54,7 @@ def main():
             f"Dataset configuration not found: {DATA_YAML}"
         )
 
-    print("\nLoading trained model...")
+    print("\nLoading trained model:", MODEL_PATH)
 
     model = YOLO(str(MODEL_PATH))
 
@@ -58,7 +67,7 @@ def main():
         data=str(DATA_YAML),
         split="test",
         imgsz=IMAGE_SIZE,
-        batch=4,
+        batch=8,
         device=DEVICE,
         workers=0,
         plots=True,

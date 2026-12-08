@@ -8,13 +8,15 @@ PathSense is an experimental computer-vision and deep-learning navigation assist
 
 ## Key Features
 
-- **Walkable Surface Segmentation:** Identifies `road`, `sidewalk`, `path`, and `floor` regions using SegFormer (`nvidia/segformer-b0-finetuned-ade-512-512`) upscaled to `640x640`.
+- **Walkable Surface & Structural Segmentation:** Identifies `road`, `sidewalk`, `path`, and `floor` regions plus `wall`, `building`, `fence`, `railing`, and `column` barriers using SegFormer (`nvidia/segformer-b0-finetuned-ade-512-512`) upscaled to `640x640`.
+- **Wall, Turn & Corner Detection:** Uses semantic barrier/walkable geometry and vertical edge cues (`StructureAnalyzer`) to detect blocking/side walls, upcoming turns (`left_turn`, `right_turn`, `turn_ahead`, `dead_end`), and convex/concave corners.
 - **Object Detection & Tracking:** Detects and tracks 16 navigation-relevant classes (`person`, `bicycle`, `car`, `motorcycle`, `bus`, `truck`, `bench`, `chair`, `traffic light`, `stop sign`, etc.) using YOLOv8n + ByteTrack.
 - **Stair Detection:** Detects ascending (`upstair`) and descending (`downstair`) stairs using a custom-trained YOLOv8 model.
-- **Surface Hazard Detection (Experimental):** Detects `pothole` and `crack` cues using a custom-trained YOLOv8 model.
+- **Improved Surface Hazard Detection:** Detects `pothole` and `crack` road damage cues using a fine-tuned YOLOv8 model (`imgsz=480`, aspect-preserving training) filtered by walkable surface overlap and corridor position.
+- **Distance Estimation in Feet:** Estimates user-to-obstacle distance in feet (`DepthEstimator`) using calibrated ground-plane pinhole geometry and object height priors for objects, stairs, surface hazards, walls, turns, and corners.
 - **Free-Space & Path-Obstacle Reasoning:** Subtracts tracked obstacles from the walkable mask to estimate a smoothed walkable corridor (`left`, `straight`, `right`) and classifies obstacles as `blocking`, `near_path`, or `outside_path`.
 - **Real-Time Async Webcam Pipeline:** Uses a threaded latest-frame webcam reader (`VideoInput`) and an asynchronous `PerceptionWorker` so the display stays smooth without frame-buffer lag.
-- **Nearest-Obstacle Interruptible Audio Alerts:** Uses a persistent Windows `System.Speech` TTS process to immediately announce the nearest-proximity obstacle with distance (`very near`, `near`, `ahead`, `far`), side (`beside you on the left/right`, `on your left/right`, `in front`), and motion (`approaching`, `moving away`, `moving left/right`, `stationary`). When an obstacle leaves the frame, its alert is cancelled immediately to focus on the next nearest hazard.
+- **Nearest-Obstacle Interruptible Audio Alerts:** Uses a persistent Windows `System.Speech` TTS process to immediately announce the nearest-proximity obstacle with distance in feet (e.g., `5.5 feet`, `12 feet`), side (`beside you on the left/right`, `on your left/right`, `in front`), and motion (`approaching`, `moving away`, `moving left/right`, `stationary`), along with spoken alerts for stairs, potholes/cracks, walls, turns, and corners. When an obstacle leaves the frame, its alert is cancelled immediately to focus on the next nearest hazard.
 
 ---
 
@@ -41,7 +43,9 @@ Perception Layer (async PerceptionWorker for webcam)
   ├── ObjectTracker        (perception/object_tracker.py)
   ├── PathSegmenter        (perception/path_segmenter.py)
   ├── StairDetector        (perception/stair_detector.py)
-  └── SurfaceHazardDetector(perception/surface_hazard_detector.py)
+  ├── SurfaceHazardDetector(perception/surface_hazard_detector.py)
+  ├── DepthEstimator       (perception/depth_estimator.py)
+  └── StructureAnalyzer    (perception/structure_analyzer.py)
         │
         ▼
 Reasoning Layer
@@ -108,7 +112,7 @@ PathSense/
    - `yolov8n.pt` is included in the project root.
    - Custom weights are expected at:
      - `runs/detect/runs/stair/yolov8n_stairs/weights/best.pt`
-     - `runs/detect/surface_hazards/yolov8n_pothole_crack/weights/best.pt`
+     - `runs/detect/surface_hazards/yolov8n_pothole_crack_v2/weights/best.pt` (falls back to `yolov8n_pothole_crack/weights/best.pt`)
    - `nvidia/segformer-b0-finetuned-ade-512-512` downloads automatically from HuggingFace on first run.
 
 ---
@@ -149,6 +153,7 @@ Press **`Q`** in the `"PathSense"` window to exit.
 
 ### Component Tests
 ```powershell
+.\.venv\Scripts\python.exe tests/test_upgrades.py
 .\.venv\Scripts\python.exe tests/test_hazard_prioritizer.py
 .\.venv\Scripts\python.exe tests/test_motion_analyzer.py
 .\.venv\Scripts\python.exe tests/test_warning_system.py

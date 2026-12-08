@@ -14,7 +14,10 @@ class SceneBuilder:
         walkable_area_ratio=0.0,
         corridor=None,
         surface_hazards=None,
-        path_direction="unknown"
+        path_direction="unknown",
+        walls=None,
+        turns=None,
+        corners=None
     ):
 
         image_height, image_width = frame_shape[:2]
@@ -50,12 +53,17 @@ class SceneBuilder:
             # Preliminary path direction.
             "path_direction": path_direction,
 
-            # Reserved for future surface-hazard detection.
+            # Surface hazards (potholes, cracks, road damage).
             "surface_hazards": (
                 surface_hazards
                 if surface_hazards is not None
                 else []
             ),
+
+            # Structural cues (walls, turns, corners).
+            "walls": walls if walls is not None else [],
+            "turns": turns if turns is not None else [],
+            "corners": corners if corners is not None else [],
 
             # Prioritized hazards.
             "hazards": []

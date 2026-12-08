@@ -15,6 +15,8 @@ from perception.object_tracker import ObjectTracker
 from perception.path_segmenter import PathSegmenter
 from perception.stair_detector import StairDetector
 from perception.surface_hazard_detector import SurfaceHazardDetector
+from perception.depth_estimator import DepthEstimator
+from perception.structure_analyzer import StructureAnalyzer
 
 from reasoning.spatial_analyzer import SpatialAnalyzer
 from reasoning.motion_analyzer import MotionAnalyzer
@@ -48,11 +50,13 @@ STAIR_MODEL = (
 CONFIDENCE_THRESHOLD = 0.35
 STAIR_CONFIDENCE_THRESHOLD = 0.40
 
-SURFACE_MODEL = (
-    "runs/detect/surface_hazards/"
-    "yolov8n_pothole_crack/weights/best.pt"
-)
-SURFACE_CONFIDENCE_THRESHOLD = 0.35
+SURFACE_MODEL = None
+SURFACE_CONFIDENCE_THRESHOLD = 0.28
+SURFACE_IMAGE_SIZE = 480
+
+CAMERA_HEIGHT_FT = 4.5
+CAMERA_PITCH_DEG = 8.0
+VERTICAL_FOV_DEG = 55.0
 
 IMAGE_SIZE = 640
 WEBCAM_IMAGE_SIZE = 320
@@ -91,11 +95,13 @@ def draw_tracked_objects(frame, tracked_objects):
         label = obj["label"]
 
         track_id = obj.get("track_id")
+        distance_ft = obj.get("distance_ft")
+        dist_suffix = f" | {distance_ft:.1f} ft" if distance_ft is not None else ""
 
         if track_id is not None:
-            display_label = f"{label} ID:{track_id}"
+            display_label = f"{label} ID:{track_id}{dist_suffix}"
         else:
-            display_label = label
+            display_label = f"{label}{dist_suffix}"
 
         cv2.rectangle(
             frame,
@@ -189,6 +195,9 @@ def draw_stair_detections(frame, stair_detections):
         else:
             display_label = "POSSIBLE STAIRS"
 
+        distance_ft = detection.get("distance_ft")
+        dist_suffix = f" | {distance_ft:.1f} ft" if distance_ft is not None else ""
+
         color = (0, 140, 255)
 
         cv2.rectangle(
@@ -199,7 +208,7 @@ def draw_stair_detections(frame, stair_detections):
             3
         )
 
-        text = f"{display_label}: {confidence:.2f}"
+        text = f"{display_label}: {confidence:.2f}{dist_suffix}"
 
         cv2.putText(
             frame,
@@ -223,18 +232,84 @@ def draw_surface_hazards(frame, detections):
         x1, y1, x2, y2 = map(int, detection["bbox"])
         label = detection["label"]
         confidence = detection["confidence"]
+        distance_ft = detection.get("distance_ft")
+        dist_suffix = f" | {distance_ft:.1f} ft" if distance_ft is not None else ""
 
         color = (0, 0, 255) if label == "pothole" else (0, 165, 255)
 
         cv2.rectangle(frame, (x1, y1), (x2, y2), color, 3)
 
-        text = f"POSSIBLE {label.upper()}: {confidence:.2f}"
+        text = f"POSSIBLE {label.upper()}: {confidence:.2f}{dist_suffix}"
         cv2.putText(
             frame,
             text,
             (x1, max(y1 - 10, 20)),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.5,
+            color,
+            2
+        )
+
+    return frame
+
+
+def draw_structure_detections(frame, structure_data):
+    if not structure_data:
+        return frame
+
+    # Draw walls
+    for wall in structure_data.get("walls", []):
+        x1, y1, x2, y2 = map(int, wall["bbox"])
+        is_blocking = wall.get("is_blocking", False)
+        color = (220, 0, 220) if is_blocking else (170, 80, 170)
+        thickness = 3 if is_blocking else 2
+        cv2.rectangle(frame, (x1, y1), (x2, y2), color, thickness)
+        role_text = "WALL AHEAD" if is_blocking else "WALL"
+        dist_ft = wall.get("distance_ft")
+        dist_suffix = f" | {dist_ft:.1f} ft" if dist_ft is not None else ""
+        cv2.putText(
+            frame,
+            f"{role_text}{dist_suffix}",
+            (x1 + 4, max(y1 + 20, 20)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            color,
+            2
+        )
+
+    # Draw corners
+    for corner in structure_data.get("corners", []):
+        x1, y1, x2, y2 = map(int, corner["bbox"])
+        cx, cy = map(int, corner["point"])
+        color = (0, 255, 180)
+        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+        cv2.circle(frame, (cx, cy), 6, color, -1)
+        dist_ft = corner.get("distance_ft")
+        dist_suffix = f" | {dist_ft:.1f} ft" if dist_ft is not None else ""
+        ctype = corner.get("corner_type", "corner").replace("_", " ").upper()
+        cv2.putText(
+            frame,
+            f"{ctype}{dist_suffix}",
+            (max(5, x1), max(y1 - 8, 20)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            color,
+            2
+        )
+
+    # Draw turns / dead ends
+    for turn in structure_data.get("turns", []):
+        x1, y1, x2, y2 = map(int, turn["bbox"])
+        color = (0, 220, 255) if turn["label"] != "dead_end" else (0, 0, 255)
+        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 3)
+        dist_ft = turn.get("distance_ft")
+        dist_suffix = f" | {dist_ft:.1f} ft" if dist_ft is not None else ""
+        cv2.putText(
+            frame,
+            f"{turn['label'].replace('_', ' ').upper()}{dist_suffix}",
+            (max(5, x1 + 4), max(y1 + 22, 24)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
             color,
             2
         )
@@ -249,24 +324,19 @@ def draw_surface_hazards(frame, detections):
 def announce_surface_hazards(
     detections,
     speech_worker,
+    warning_generator,
     timestamp,
     last_surface_alert
 ):
-    messages = {
-        "pothole": "Caution. Possible pothole detected.",
-        "crack": "Caution. Possible road crack detected."
-    }
-
     for detection in detections:
         label = detection["label"]
-
-        if label not in messages:
+        if label not in ("pothole", "crack"):
             continue
 
         previous_time = last_surface_alert.get(label, -999)
-
         if timestamp - previous_time >= ALERT_COOLDOWN:
-            speech_worker.announce(messages[label])
+            message = warning_generator.generate_surface_warning(detection)
+            speech_worker.announce(message)
             last_surface_alert[label] = timestamp
 
 
@@ -388,31 +458,67 @@ def draw_path_relationships(
 def announce_stair_warnings(
     stair_detections,
     speech_worker,
+    warning_generator,
     timestamp,
     last_stair_alert
 ):
-
-    messages = {
-        "upstair": "Caution. Possible ascending stairs detected.",
-        "downstair": "Warning. Possible descending stairs detected."
-    }
 
     for detection in stair_detections:
 
         label = detection["label"]
 
-        if label not in messages:
+        if label not in ("upstair", "downstair"):
             continue
 
         previous_time = last_stair_alert.get(label, -999)
 
         if timestamp - previous_time >= ALERT_COOLDOWN:
 
-            speech_worker.announce(
-                messages[label]
-            )
+            message = warning_generator.generate_stair_warning(detection)
+            speech_worker.announce(message)
 
             last_stair_alert[label] = timestamp
+
+
+# --------------------------------------------------
+# STRUCTURE AUDIO WARNING (WALLS, TURNS, CORNERS)
+# --------------------------------------------------
+
+def announce_structure_warnings(
+    structure_data,
+    speech_worker,
+    warning_generator,
+    timestamp,
+    last_structure_alert
+):
+    if not structure_data:
+        return
+
+    # Prioritize turns / dead ends, then blocking/close walls, then corners.
+    candidates = []
+
+    for turn in structure_data.get("turns", []):
+        if turn.get("distance_ft", 99.0) <= 18.0:
+            candidates.append((turn["label"], turn))
+
+    for wall in structure_data.get("walls", []):
+        dist = wall.get("distance_ft", 99.0)
+        if (wall.get("is_blocking") and dist <= 12.0) or dist <= 4.5:
+            key = "wall_ahead" if wall.get("is_blocking") else f"wall_{wall.get('horizontal_position')}"
+            candidates.append((key, wall))
+
+    for corner in structure_data.get("corners", []):
+        if corner.get("distance_ft", 99.0) <= 14.0:
+            candidates.append((corner.get("corner_type", "corner"), corner))
+
+    for alert_key, item in candidates:
+        previous_time = last_structure_alert.get(alert_key, -999)
+        if timestamp - previous_time >= ALERT_COOLDOWN:
+            message = warning_generator.generate_structure_warning(item)
+            if message:
+                speech_worker.announce(message)
+                last_structure_alert[alert_key] = timestamp
+                break
 
 
 # --------------------------------------------------
@@ -427,6 +533,7 @@ def run_perception_pipeline(
     path_segmenter,
     stair_detector,
     surface_hazard_detector,
+    structure_analyzer,
     free_space_analyzer,
     path_obstacle_analyzer,
     spatial_analyzer,
@@ -437,16 +544,30 @@ def run_perception_pipeline(
     alert_manager,
     speech_worker,
     last_stair_alert,
-    last_surface_alert
+    last_surface_alert,
+    last_structure_alert
 ):
     tracked_objects = object_tracker.track(frame_rgb)
     path_data = path_segmenter.segment(frame_rgb)
     stair_detections = stair_detector.detect(frame_bgr)
-    surface_hazards = surface_hazard_detector.detect(frame_bgr)
 
     free_space_data = free_space_analyzer.analyze(
         walkable_mask=path_data["walkable_mask"],
         tracked_objects=tracked_objects
+    )
+
+    surface_hazards = surface_hazard_detector.detect(
+        frame_bgr,
+        walkable_mask=path_data["walkable_mask"],
+        corridor=free_space_data["corridor"]
+    )
+
+    structure_data = structure_analyzer.analyze(
+        walkable_mask=path_data["walkable_mask"],
+        wall_mask=path_data["wall_mask"],
+        frame_shape=frame_rgb.shape,
+        free_space_mask=free_space_data["free_space_mask"],
+        frame_bgr=frame_bgr
     )
 
     path_obstacle_data = path_obstacle_analyzer.analyze(
@@ -471,7 +592,10 @@ def run_perception_pipeline(
         walkable_area=path_data["walkable_mask"],
         walkable_area_ratio=path_data["walkable_area_ratio"],
         corridor=free_space_data["corridor"],
-        path_direction=free_space_data["direction"]
+        path_direction=free_space_data["direction"],
+        walls=structure_data["walls"],
+        turns=structure_data["turns"],
+        corners=structure_data["corners"]
     )
 
     scene["free_space_mask"] = free_space_data["free_space_mask"]
@@ -479,6 +603,7 @@ def run_perception_pipeline(
     scene["path_obstacles"] = path_obstacle_data
     scene["stair_detections"] = stair_detections
     scene["surface_hazards"] = surface_hazards
+    scene["structure"] = structure_data
 
     hazard_objects = hazard_prioritizer.analyze(
         scene["objects"],
@@ -539,6 +664,7 @@ def run_perception_pipeline(
     announce_stair_warnings(
         stair_detections=scene["stair_detections"],
         speech_worker=speech_worker,
+        warning_generator=warning_generator,
         timestamp=timestamp,
         last_stair_alert=last_stair_alert
     )
@@ -546,8 +672,17 @@ def run_perception_pipeline(
     announce_surface_hazards(
         detections=scene["surface_hazards"],
         speech_worker=speech_worker,
+        warning_generator=warning_generator,
         timestamp=timestamp,
         last_surface_alert=last_surface_alert
+    )
+
+    announce_structure_warnings(
+        structure_data=structure_data,
+        speech_worker=speech_worker,
+        warning_generator=warning_generator,
+        timestamp=timestamp,
+        last_structure_alert=last_structure_alert
     )
 
     return {
@@ -557,6 +692,7 @@ def run_perception_pipeline(
         "path_obstacle_data": path_obstacle_data,
         "stair_detections": stair_detections,
         "surface_hazards": surface_hazards,
+        "structure_data": structure_data,
         "scene": scene
     }
 
@@ -571,6 +707,7 @@ def render_display_frame(display_frame, results):
     path_obstacle_data = results["path_obstacle_data"]
     stair_detections = results["stair_detections"]
     surface_hazards = results["surface_hazards"]
+    structure_data = results.get("structure_data", {})
     scene = results["scene"]
 
     display_frame = draw_mask_overlay(
@@ -579,6 +716,14 @@ def render_display_frame(display_frame, results):
         (0, 200, 0),
         alpha=0.25
     )
+
+    if "wall_mask" in path_data:
+        display_frame = draw_mask_overlay(
+            display_frame,
+            path_data["wall_mask"],
+            (180, 0, 180),
+            alpha=0.18
+        )
 
     display_frame = draw_mask_overlay(
         display_frame,
@@ -592,9 +737,14 @@ def render_display_frame(display_frame, results):
         free_space_data["corridor"]
     )
 
+    display_frame = draw_structure_detections(
+        display_frame,
+        structure_data
+    )
+
     display_frame = draw_tracked_objects(
         display_frame,
-        tracked_objects
+        scene["objects"]
     )
 
     display_frame = draw_path_relationships(
@@ -621,6 +771,25 @@ def render_display_frame(display_frame, results):
     free_direction = free_space_data["direction"]
     walkable_ratio = path_data["walkable_area_ratio"]
     free_ratio = free_space_data["free_space_ratio"]
+
+    walls = structure_data.get("walls", [])
+    corners = structure_data.get("corners", [])
+    turns = structure_data.get("turns", [])
+    turn_text = turns[0]["label"].replace("_", " ") if turns else "none"
+
+    all_distances = [
+        item["distance_ft"]
+        for item in (
+            scene["hazards"]
+            + surface_hazards
+            + stair_detections
+            + walls
+            + corners
+            + turns
+        )
+        if item.get("distance_ft") is not None
+    ]
+    nearest_dist_text = f"{min(all_distances):.1f} ft" if all_distances else "N/A"
 
     cv2.putText(
         display_frame,
@@ -664,7 +833,7 @@ def render_display_frame(display_frame, results):
 
     cv2.putText(
         display_frame,
-        f"Stairs detected: {len(stair_detections)}",
+        f"Stairs: {len(stair_detections)} | Surface: {len(surface_hazards)}",
         (15, 150),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.55,
@@ -674,11 +843,21 @@ def render_display_frame(display_frame, results):
 
     cv2.putText(
         display_frame,
-        f"Surface hazards: {len(surface_hazards)}",
+        f"Walls: {len(walls)} | Corners: {len(corners)} | Turn: {turn_text}",
         (15, 180),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.55,
-        (0, 0, 255),
+        (220, 120, 255),
+        2
+    )
+
+    cv2.putText(
+        display_frame,
+        f"Nearest obstacle: {nearest_dist_text}",
+        (15, 210),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.55,
+        (0, 255, 255),
         2
     )
 
@@ -790,13 +969,29 @@ def main():
     )
 
     # ----------------------------------------------
+    # DEPTH & STRUCTURE ESTIMATION
+    # ----------------------------------------------
+
+    depth_estimator = DepthEstimator(
+        camera_height_ft=CAMERA_HEIGHT_FT,
+        camera_pitch_deg=CAMERA_PITCH_DEG,
+        vertical_fov_deg=VERTICAL_FOV_DEG
+    )
+
+    structure_analyzer = StructureAnalyzer(
+        depth_estimator=depth_estimator,
+        min_confirm_frames=2
+    )
+
+    # ----------------------------------------------
     # STAIR DETECTOR
     # ----------------------------------------------
 
     stair_detector = StairDetector(
         model_path=STAIR_MODEL,
         confidence_threshold=STAIR_CONFIDENCE_THRESHOLD,
-        device="cpu"
+        device="cpu",
+        depth_estimator=depth_estimator
     )
 
     # ----------------------------------------------
@@ -806,14 +1001,18 @@ def main():
     surface_hazard_detector = SurfaceHazardDetector(
         model_path=SURFACE_MODEL,
         confidence_threshold=SURFACE_CONFIDENCE_THRESHOLD,
-        device="cpu"
+        image_size=SURFACE_IMAGE_SIZE,
+        device="cpu",
+        depth_estimator=depth_estimator
     )
 
     # ----------------------------------------------
     # REASONING MODULES
     # ----------------------------------------------
 
-    spatial_analyzer = SpatialAnalyzer()
+    spatial_analyzer = SpatialAnalyzer(
+        depth_estimator=depth_estimator
+    )
 
     motion_analyzer = MotionAnalyzer()
 
@@ -855,16 +1054,19 @@ def main():
         tts_engine
     )
 
-    # Separate cooldown tracking for stair warnings.
+    # Separate cooldown tracking for stair, surface, and structural warnings.
     last_stair_alert = {}
     last_surface_alert = {}
+    last_structure_alert = {}
 
     # Start webcam timing after model initialization.
     webcam_start = time.perf_counter()
 
     print("\nPathSense initialized successfully.")
     print("Stair detection enabled.")
-    print("Surface hazard detection enabled (experimental).")
+    print("Surface hazard detection enabled.")
+    print("Wall, turn, and corner detection enabled.")
+    print("Distance estimation (feet) enabled.")
     print("Press Q to exit.\n")
 
     pipeline_kwargs = {
@@ -872,6 +1074,7 @@ def main():
         "path_segmenter": path_segmenter,
         "stair_detector": stair_detector,
         "surface_hazard_detector": surface_hazard_detector,
+        "structure_analyzer": structure_analyzer,
         "free_space_analyzer": free_space_analyzer,
         "path_obstacle_analyzer": path_obstacle_analyzer,
         "spatial_analyzer": spatial_analyzer,
@@ -882,7 +1085,8 @@ def main():
         "alert_manager": alert_manager,
         "speech_worker": speech_worker,
         "last_stair_alert": last_stair_alert,
-        "last_surface_alert": last_surface_alert
+        "last_surface_alert": last_surface_alert,
+        "last_structure_alert": last_structure_alert
     }
 
     perception_worker = (

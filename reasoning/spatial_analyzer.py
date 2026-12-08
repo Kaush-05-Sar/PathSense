@@ -1,7 +1,11 @@
 
+from perception.depth_estimator import DepthEstimator
+
+
 class SpatialAnalyzer:
 
-    def __init__(self):
+    def __init__(self, depth_estimator=None):
+        self.depth_estimator = depth_estimator or DepthEstimator()
         print("Spatial analyzer initialized.")
 
     def get_horizontal_position(self, center_x, image_width):
@@ -62,6 +66,23 @@ class SpatialAnalyzer:
 
             relative_size = box_area / image_area
 
+            # Estimate metric distance in feet.
+            distance_ft = self.depth_estimator.estimate_bbox_distance_ft(
+                obj["bbox"],
+                frame_shape,
+                label=obj.get("label")
+            )
+            distance_m = (
+                round(distance_ft / DepthEstimator.FEET_PER_METER, 2)
+                if distance_ft is not None
+                else None
+            )
+            distance_text = (
+                self.depth_estimator.format_distance_feet(distance_ft)
+                if distance_ft is not None
+                else ""
+            )
+
             # Preserve original tracking information.
             spatial_info = obj.copy()
 
@@ -72,7 +93,10 @@ class SpatialAnalyzer:
                 ],
                 "horizontal_position": horizontal_position,
                 "vertical_position": vertical_position,
-                "relative_size": round(relative_size, 4)
+                "relative_size": round(relative_size, 4),
+                "distance_ft": distance_ft,
+                "distance_m": distance_m,
+                "distance_text": distance_text
             })
 
             spatial_objects.append(spatial_info)

@@ -1,4 +1,3 @@
-
 from pathlib import Path
 from ultralytics import YOLO
 
@@ -10,17 +9,26 @@ BASE_DIR = Path(__file__).resolve().parent
 
 DATA_YAML = BASE_DIR / "data" / "surface_hazards_yolo" / "data.yaml"
 
-MODEL_NAME = "yolov8n.pt"
+BASELINE_WEIGHTS = (
+    BASE_DIR
+    / "runs"
+    / "detect"
+    / "surface_hazards"
+    / "yolov8n_pothole_crack"
+    / "weights"
+    / "best.pt"
+)
+MODEL_NAME = str(BASELINE_WEIGHTS) if BASELINE_WEIGHTS.exists() else "yolov8n.pt"
 
-# Training configuration
-EPOCHS = 30
-IMAGE_SIZE = 320
-BATCH_SIZE = 4
+# Training configuration (aspect-preserving resolution for small potholes & cracks)
+EPOCHS = 20
+IMAGE_SIZE = 480
+BATCH_SIZE = 16
 PATIENCE = 8
 DEVICE = "cpu"
 
 OUTPUT_PROJECT = BASE_DIR / "runs" / "detect" / "surface_hazards"
-RUN_NAME = "yolov8n_pothole_crack"
+RUN_NAME = "yolov8n_pothole_crack_v2"
 
 
 def main():
@@ -36,20 +44,15 @@ def main():
         )
 
     print("\nDataset:", DATA_YAML)
-    print("Model:", MODEL_NAME)
+    print("Base weights:", MODEL_NAME)
     print("Device:", DEVICE)
     print("Epochs:", EPOCHS)
     print("Image size:", IMAGE_SIZE)
     print("Batch size:", BATCH_SIZE)
 
-    # Load pretrained YOLOv8 Nano
-    print("\nLoading pretrained YOLOv8 Nano model...")
-
     model = YOLO(MODEL_NAME)
 
     print("Model loaded successfully.")
-
-    # Begin training
     print("\nStarting training...\n")
 
     results = model.train(
@@ -57,6 +60,7 @@ def main():
 
         epochs=EPOCHS,
         imgsz=IMAGE_SIZE,
+        rect=True,
         batch=BATCH_SIZE,
 
         device=DEVICE,
@@ -65,15 +69,29 @@ def main():
         patience=PATIENCE,
 
         pretrained=True,
-        optimizer="auto",
+        optimizer="AdamW",
+        lr0=0.0008,
+        lrf=0.05,
+        cos_lr=True,
+        warmup_epochs=1.0,
+
+        mosaic=0.0,
+        erasing=0.0,
+        scale=0.3,
+        translate=0.1,
+        fliplr=0.5,
+        hsv_h=0.015,
+        hsv_s=0.5,
+        hsv_v=0.4,
 
         project=str(OUTPUT_PROJECT),
         name=RUN_NAME,
+        exist_ok=True,
 
         seed=42,
         deterministic=True,
 
-        cache=False,
+        cache="ram",
         amp=False,
 
         save=True,

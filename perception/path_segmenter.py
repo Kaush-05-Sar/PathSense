@@ -29,13 +29,20 @@ class PathSegmenter:
         # LOAD SEGFORMER MODEL
         # -----------------------------------------
 
-        self.processor = SegformerImageProcessor.from_pretrained(
-            model_name
-        )
-
-        self.model = SegformerForSemanticSegmentation.from_pretrained(
-            model_name
-        )
+        try:
+            self.processor = SegformerImageProcessor.from_pretrained(
+                model_name, local_files_only=True
+            )
+            self.model = SegformerForSemanticSegmentation.from_pretrained(
+                model_name, local_files_only=True
+            )
+        except Exception:
+            self.processor = SegformerImageProcessor.from_pretrained(
+                model_name
+            )
+            self.model = SegformerForSemanticSegmentation.from_pretrained(
+                model_name
+            )
 
         self.model.to(self.device)
         self.model.eval()
@@ -59,9 +66,28 @@ class PathSegmenter:
             if label.lower() in self.walkable_classes
         }
 
+        # -----------------------------------------
+        # WALL & STRUCTURAL BARRIER DEFINITIONS
+        # -----------------------------------------
+
+        self.wall_classes = {
+            "wall",
+            "building",
+            "fence",
+            "railing",
+            "column"
+        }
+
+        self.wall_class_ids = {
+            int(class_id)
+            for class_id, label in self.id2label.items()
+            if label.lower() in self.wall_classes
+        }
+
         print("PathSegmenter initialized.")
         print("Device:", self.device)
         print("Walkable class IDs:", self.walkable_class_ids)
+        print("Wall/barrier class IDs:", self.wall_class_ids)
 
         # -----------------------------------------
         # TEMPORAL SMOOTHING
@@ -289,6 +315,11 @@ class PathSegmenter:
             list(self.walkable_class_ids)
         ).astype(np.uint8)
 
+        wall_mask = np.isin(
+            segmentation_mask,
+            list(self.wall_class_ids)
+        ).astype(np.uint8)
+
         walkable_area_ratio = float(
             np.mean(walkable_mask)
         )
@@ -345,6 +376,8 @@ class PathSegmenter:
             "segmentation_mask": segmentation_mask,
 
             "walkable_mask": walkable_mask,
+
+            "wall_mask": wall_mask,
 
             "walkable_area_ratio": walkable_area_ratio,
 

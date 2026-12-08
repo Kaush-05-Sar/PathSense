@@ -21,11 +21,19 @@ class HazardPrioritizer:
 
         return max(0.0, min(1.0, value))
 
-    def calculate_proximity(self, relative_size):
+    def calculate_proximity(self, relative_size, distance_ft=None):
 
-        return self.clamp(
+        size_proximity = self.clamp(
             relative_size / self.proximity_reference
         )
+        if distance_ft is None:
+            return size_proximity
+
+        # Closer than ~25 ft scales proximity smoothly up to 1.0 at <= 3 ft.
+        dist_proximity = self.clamp(
+            (25.0 - float(distance_ft)) / 22.0
+        )
+        return max(size_proximity, dist_proximity)
 
     def calculate_corridor_relevance(self, obj, image_width):
 
@@ -92,7 +100,8 @@ class HazardPrioritizer:
             track_id = obj["track_id"]
 
             proximity = self.calculate_proximity(
-                obj["relative_size"]
+                obj["relative_size"],
+                distance_ft=obj.get("distance_ft")
             )
 
             corridor = self.calculate_corridor_relevance(
