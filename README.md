@@ -12,7 +12,7 @@ PathSense is an experimental computer-vision and deep-learning navigation assist
 - **Wall, Turn & Corner Detection:** Uses semantic barrier/walkable geometry and vertical edge cues (`StructureAnalyzer`) to detect blocking/side walls, upcoming turns (`left_turn`, `right_turn`, `turn_ahead`, `dead_end`), and convex/concave corners.
 - **Object Detection & Tracking:** Detects and tracks 16 navigation-relevant classes (`person`, `bicycle`, `car`, `motorcycle`, `bus`, `truck`, `bench`, `chair`, `traffic light`, `stop sign`, etc.) using YOLOv8n + ByteTrack.
 - **Stair Detection:** Detects ascending (`upstair`) and descending (`downstair`) stairs using a custom-trained YOLOv8 model.
-- **Improved Surface Hazard Detection:** Detects `pothole` and `crack` road damage cues using a fine-tuned YOLOv8 model (`imgsz=480`, aspect-preserving training) filtered by walkable surface overlap and corridor position.
+- **Improved Surface Hazard Detection:** Detects `pothole` and `crack` road damage cues using a fine-tuned YOLOv8 model (`imgsz=640`, aspect-preserving training) filtered by walkable surface overlap and corridor position.
 - **Distance Estimation in Feet:** Estimates user-to-obstacle distance in feet (`DepthEstimator`) using calibrated ground-plane pinhole geometry and object height priors for objects, stairs, surface hazards, walls, turns, and corners.
 - **Free-Space & Path-Obstacle Reasoning:** Subtracts tracked obstacles from the walkable mask to estimate a smoothed walkable corridor (`left`, `straight`, `right`) and classifies obstacles as `blocking`, `near_path`, or `outside_path`.
 - **Real-Time Async Webcam Pipeline:** Uses a threaded latest-frame webcam reader (`VideoInput`) and an asynchronous `PerceptionWorker` so the display stays smooth without frame-buffer lag.
@@ -112,7 +112,7 @@ PathSense/
    - `yolov8n.pt` is included in the project root.
    - Custom weights are expected at:
      - `runs/detect/runs/stair/yolov8n_stairs/weights/best.pt`
-     - `runs/detect/surface_hazards/yolov8n_pothole_crack_v2/weights/best.pt` (falls back to `yolov8n_pothole_crack/weights/best.pt`)
+     - `runs/detect/surface_hazards/yolov8n_pothole_crack_v3/weights/best.pt` (falls back to `v2` / `yolov8n_pothole_crack` if absent)
    - `nvidia/segformer-b0-finetuned-ade-512-512` downloads automatically from HuggingFace on first run.
 
 ---

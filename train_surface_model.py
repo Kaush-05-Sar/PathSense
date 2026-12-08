@@ -9,7 +9,16 @@ BASE_DIR = Path(__file__).resolve().parent
 
 DATA_YAML = BASE_DIR / "data" / "surface_hazards_yolo" / "data.yaml"
 
-BASELINE_WEIGHTS = (
+V2_WEIGHTS = (
+    BASE_DIR
+    / "runs"
+    / "detect"
+    / "surface_hazards"
+    / "yolov8n_pothole_crack_v2"
+    / "weights"
+    / "best.pt"
+)
+V1_WEIGHTS = (
     BASE_DIR
     / "runs"
     / "detect"
@@ -18,17 +27,21 @@ BASELINE_WEIGHTS = (
     / "weights"
     / "best.pt"
 )
-MODEL_NAME = str(BASELINE_WEIGHTS) if BASELINE_WEIGHTS.exists() else "yolov8n.pt"
+MODEL_NAME = (
+    str(V2_WEIGHTS)
+    if V2_WEIGHTS.exists()
+    else (str(V1_WEIGHTS) if V1_WEIGHTS.exists() else "yolov8n.pt")
+)
 
-# Training configuration (aspect-preserving resolution for small potholes & cracks)
-EPOCHS = 20
-IMAGE_SIZE = 480
+# Continued fine-tuning at full native dataset width (640x384 via rect=True)
+EPOCHS = 18
+IMAGE_SIZE = 640
 BATCH_SIZE = 16
 PATIENCE = 8
 DEVICE = "cpu"
 
 OUTPUT_PROJECT = BASE_DIR / "runs" / "detect" / "surface_hazards"
-RUN_NAME = "yolov8n_pothole_crack_v2"
+RUN_NAME = "yolov8n_pothole_crack_v3"
 
 
 def main():
@@ -37,7 +50,6 @@ def main():
     print(" PATHSENSE - SURFACE HAZARD TRAINING")
     print("======================================")
 
-    # Verify dataset configuration
     if not DATA_YAML.exists():
         raise FileNotFoundError(
             f"Dataset configuration not found: {DATA_YAML}"
@@ -70,13 +82,14 @@ def main():
 
         pretrained=True,
         optimizer="AdamW",
-        lr0=0.0008,
+        lr0=0.0005,
         lrf=0.05,
         cos_lr=True,
         warmup_epochs=1.0,
 
         mosaic=0.0,
         erasing=0.0,
+        degrees=5.0,
         scale=0.3,
         translate=0.1,
         fliplr=0.5,

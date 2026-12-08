@@ -22,6 +22,9 @@ class SurfaceHazardDetector:
         1: "crack",
     }
 
+    DEFAULT_V3_PATH = Path(
+        "runs/detect/surface_hazards/yolov8n_pothole_crack_v3/weights/best.pt"
+    )
     DEFAULT_V2_PATH = Path(
         "runs/detect/surface_hazards/yolov8n_pothole_crack_v2/weights/best.pt"
     )
@@ -34,18 +37,19 @@ class SurfaceHazardDetector:
         model_path=None,
         confidence_threshold=0.28,
         iou_threshold=0.45,
-        image_size=480,
+        image_size=640,
         device="cpu",
         depth_estimator=None,
-        min_box_area_ratio=0.0004,
+        min_box_area_ratio=0.0003,
         max_top_y_ratio=0.18,
     ):
         if model_path is None:
-            resolved = (
-                self.DEFAULT_V2_PATH
-                if self.DEFAULT_V2_PATH.exists()
-                else self.DEFAULT_V1_PATH
-            )
+            if self.DEFAULT_V3_PATH.exists():
+                resolved = self.DEFAULT_V3_PATH
+            elif self.DEFAULT_V2_PATH.exists():
+                resolved = self.DEFAULT_V2_PATH
+            else:
+                resolved = self.DEFAULT_V1_PATH
         else:
             resolved = Path(model_path)
             if not resolved.exists() and self.DEFAULT_V1_PATH.exists():
@@ -111,7 +115,7 @@ class SurfaceHazardDetector:
             return "near_path"
         return "outside_path"
 
-    def detect(self, frame, walkable_mask=None, corridor=None):
+    def detect(self, frame, walkable_mask=None, corridor=None, original_shape=None):
         frame_height, frame_width = frame.shape[:2]
         frame_area = max(1, frame_height * frame_width)
 
@@ -171,7 +175,10 @@ class SurfaceHazardDetector:
                     continue
 
                 distance_ft = self.depth_estimator.estimate_bbox_distance_ft(
-                    [x1, y1, x2, y2], frame.shape, label=label
+                    [x1, y1, x2, y2],
+                    frame.shape,
+                    label=label,
+                    original_shape=original_shape,
                 )
                 distance_text = self.depth_estimator.format_distance_feet(distance_ft)
 

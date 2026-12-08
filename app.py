@@ -52,11 +52,11 @@ STAIR_CONFIDENCE_THRESHOLD = 0.40
 
 SURFACE_MODEL = None
 SURFACE_CONFIDENCE_THRESHOLD = 0.28
-SURFACE_IMAGE_SIZE = 480
+SURFACE_IMAGE_SIZE = 640
 
-CAMERA_HEIGHT_FT = 4.5
-CAMERA_PITCH_DEG = 8.0
-VERTICAL_FOV_DEG = 55.0
+CAMERA_HEIGHT_FT = 3.5
+CAMERA_PITCH_DEG = 16.0
+HORIZONTAL_FOV_DEG = 65.0
 
 IMAGE_SIZE = 640
 WEBCAM_IMAGE_SIZE = 320
@@ -545,11 +545,15 @@ def run_perception_pipeline(
     speech_worker,
     last_stair_alert,
     last_surface_alert,
-    last_structure_alert
+    last_structure_alert,
+    original_shape=None
 ):
     tracked_objects = object_tracker.track(frame_rgb)
     path_data = path_segmenter.segment(frame_rgb)
-    stair_detections = stair_detector.detect(frame_bgr)
+    stair_detections = stair_detector.detect(
+        frame_bgr,
+        original_shape=original_shape
+    )
 
     free_space_data = free_space_analyzer.analyze(
         walkable_mask=path_data["walkable_mask"],
@@ -559,7 +563,8 @@ def run_perception_pipeline(
     surface_hazards = surface_hazard_detector.detect(
         frame_bgr,
         walkable_mask=path_data["walkable_mask"],
-        corridor=free_space_data["corridor"]
+        corridor=free_space_data["corridor"],
+        original_shape=original_shape
     )
 
     structure_data = structure_analyzer.analyze(
@@ -567,7 +572,8 @@ def run_perception_pipeline(
         wall_mask=path_data["wall_mask"],
         frame_shape=frame_rgb.shape,
         free_space_mask=free_space_data["free_space_mask"],
-        frame_bgr=frame_bgr
+        frame_bgr=frame_bgr,
+        original_shape=original_shape
     )
 
     path_obstacle_data = path_obstacle_analyzer.analyze(
@@ -577,7 +583,8 @@ def run_perception_pipeline(
 
     spatial_objects = spatial_analyzer.analyze(
         tracked_objects,
-        frame_rgb.shape
+        frame_rgb.shape,
+        original_shape=original_shape
     )
 
     motion_objects = motion_analyzer.analyze(
@@ -880,9 +887,9 @@ class PerceptionWorker:
         )
         self._thread.start()
 
-    def submit(self, frame_rgb, frame_bgr, timestamp):
+    def submit(self, frame_rgb, frame_bgr, timestamp, original_shape=None):
         with self._lock:
-            self._pending_frame = (frame_rgb, frame_bgr, timestamp)
+            self._pending_frame = (frame_rgb, frame_bgr, timestamp, original_shape)
         self._new_frame_event.set()
 
     def get_latest_results(self):
@@ -902,11 +909,12 @@ class PerceptionWorker:
             if item is None:
                 continue
 
-            frame_rgb, frame_bgr, timestamp = item
+            frame_rgb, frame_bgr, timestamp, original_shape = item
             results = run_perception_pipeline(
                 frame_rgb=frame_rgb,
                 frame_bgr=frame_bgr,
                 timestamp=timestamp,
+                original_shape=original_shape,
                 **self.pipeline_kwargs
             )
 
@@ -975,7 +983,7 @@ def main():
     depth_estimator = DepthEstimator(
         camera_height_ft=CAMERA_HEIGHT_FT,
         camera_pitch_deg=CAMERA_PITCH_DEG,
-        vertical_fov_deg=VERTICAL_FOV_DEG
+        horizontal_fov_deg=HORIZONTAL_FOV_DEG
     )
 
     structure_analyzer = StructureAnalyzer(
@@ -1149,13 +1157,15 @@ def main():
             )
 
             timestamp = processed_data["timestamp"]
+            original_shape = processed_data.get("original_shape")
 
             if is_webcam:
                 # Non-blocking: submit latest frame and render with most recent results.
                 perception_worker.submit(
                     frame_rgb,
                     frame_bgr,
-                    timestamp
+                    timestamp,
+                    original_shape=original_shape
                 )
                 results = perception_worker.get_latest_results()
             else:
@@ -1163,6 +1173,7 @@ def main():
                     frame_rgb=frame_rgb,
                     frame_bgr=frame_bgr,
                     timestamp=timestamp,
+                    original_shape=original_shape,
                     **pipeline_kwargs
                 )
 

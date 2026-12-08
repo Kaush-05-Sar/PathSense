@@ -32,7 +32,7 @@ class SpatialAnalyzer:
 
         return "lower"
 
-    def analyze(self, tracked_objects, frame_shape):
+    def analyze(self, tracked_objects, frame_shape, original_shape=None):
 
         image_height, image_width = frame_shape[:2]
 
@@ -70,7 +70,8 @@ class SpatialAnalyzer:
             distance_ft = self.depth_estimator.estimate_bbox_distance_ft(
                 obj["bbox"],
                 frame_shape,
-                label=obj.get("label")
+                label=obj.get("label"),
+                original_shape=original_shape
             )
             distance_m = (
                 round(distance_ft / DepthEstimator.FEET_PER_METER, 2)

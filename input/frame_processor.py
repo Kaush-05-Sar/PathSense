@@ -15,6 +15,8 @@ class FrameProcessor:
         if frame_id % self.sample_interval != 0:
             return None
 
+        orig_shape = frame.shape[:2]
+
         # 2. Resize the frame
         resized_frame = cv2.resize(
             frame,
@@ -31,5 +33,6 @@ class FrameProcessor:
         return {
             "frame": rgb_frame,
             "frame_id": frame_id,
-            "timestamp": timestamp
+            "timestamp": timestamp,
+            "original_shape": orig_shape
         }
