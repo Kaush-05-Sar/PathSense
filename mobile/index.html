@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0b132b" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+  <title>PathSense</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      width: 100%;
+      background: #0b132b;
+      color: #f8fafc;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      overflow: hidden;
+    }
+    .app {
+      position: relative;
+      height: 100%;
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+    .viewport {
+      position: relative;
+      flex: 1;
+      background: #000;
+      overflow: hidden;
+    }
+    video, canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .hud-top {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .pill {
+      background: rgba(11, 19, 43, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      backdrop-filter: blur(8px);
+      padding: 8px 12px;
+      border-radius: 12px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .alert-banner {
+      position: absolute;
+      left: 12px;
+      right: 12px;
+      bottom: 12px;
+      background: rgba(11, 19, 43, 0.86);
+      border-left: 4px solid #00e5a3;
+      padding: 12px 14px;
+      border-radius: 12px;
+      font-size: 15px;
+      font-weight: 600;
+      min-height: 46px;
+      display: flex;
+      align-items: center;
+    }
+    .controls {
+      background: #0b132b;
+      padding: 14px 16px 20px;
+      display: grid;
+      grid-template-columns: 1fr auto auto;
+      gap: 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    button {
+      border: none;
+      border-radius: 14px;
+      font-size: 16px;
+      font-weight: 700;
+      padding: 14px 16px;
+      cursor: pointer;
+      color: #0b132b;
+      background: #00e5a3;
+    }
+    button.stop { background: #ef4444; color: #fff; }
+    button.secondary {
+      background: #1c2541;
+      color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      padding: 14px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="viewport">
+      <video id="video" playsinline autoplay muted></video>
+      <canvas id="overlay"></canvas>
+      <div class="hud-top">
+        <div class="pill" id="statusPill">Ready</div>
+        <div class="pill" id="distPill">Nearest: --</div>
+        <div class="pill" id="dirPill">Path: --</div>
+      </div>
+      <div class="alert-banner" id="alertBanner">Tap Start Navigation to begin.</div>
+    </div>
+
+    <div class="controls">
+      <button id="toggleBtn">Start Navigation</button>
+      <button id="muteBtn" class="secondary" aria-label="Toggle Mute">Sound: ON</button>
+      <button id="flipBtn" class="secondary" aria-label="Flip Camera">Flip</button>
+    </div>
+  </div>
+
+  <script>
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/static/sw.js").catch(() => {});
+    }
+
+    const video = document.getElementById("video");
+    const overlay = document.getElementById("overlay");
+    const ctx = overlay.getContext("2d");
+    const toggleBtn = document.getElementById("toggleBtn");
+    const muteBtn = document.getElementById("muteBtn");
+    const flipBtn = document.getElementById("flipBtn");
+    const statusPill = document.getElementById("statusPill");
+    const distPill = document.getElementById("distPill");
+    const dirPill = document.getElementById("dirPill");
+    const alertBanner = document.getElementById("alertBanner");
+
+    const captureCanvas = document.createElement("canvas");
+    const captureCtx = captureCanvas.getContext("2d");
+
+    let running = false;
+    let muted = false;
+    let facingMode = "environment";
+    let stream = null;
+    let ws = null;
+    let awaitingResponse = false;
+    let sendTimer = null;
+
+    // Sequential speech: finish each sentence briskly before speaking the latest next one.
+    let isSpeaking = false;
+    let nextAlert = null;
+
+    function speakMessage(text) {
+      if (!text || muted || !("speechSynthesis" in window)) return;
+      if (isSpeaking) {
+        nextAlert = text;
+        return;
+      }
+      isSpeaking = true;
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.rate = 1.25;
+      utter.onend = utter.onerror = () => {
+        isSpeaking = false;
+        if (nextAlert && running && !muted) {
+          const pending = nextAlert;
+          nextAlert = null;
+          speakMessage(pending);
+        }
+      };
+      window.speechSynthesis.speak(utter);
+    }
+
+    async function startCamera() {
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+      }
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: facingMode }, width: { ideal: 640 }, height: { ideal: 640 } },
+        audio: false,
+      });
+      video.srcObject = stream;
+      await video.play();
+    }
+
+    function scheduleNextFrame() {
+      if (!running || awaitingResponse) return;
+      clearTimeout(sendTimer);
+      sendTimer = setTimeout(sendFrame, 60);
+    }
+
+    function sendFrame() {
+      if (!running || awaitingResponse) return;
+      if (!video.videoWidth || !video.videoHeight) {
+        scheduleNextFrame();
+        return;
+      }
+      captureCanvas.width = 480;
+      captureCanvas.height = 480;
+      captureCtx.drawImage(video, 0, 0, 480, 480);
+      awaitingResponse = true;
+      captureCanvas.toBlob(
+        async (blob) => {
+          if (!blob || !running) {
+            awaitingResponse = false;
+            return;
+          }
+          try {
+            const resp = await fetch("/analyze", {
+              method: "POST",
+              headers: { "Content-Type": "application/octet-stream" },
+              body: blob,
+            });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const data = await resp.json();
+            if (!data.error) {
+              drawDetections(data);
+              distPill.textContent = data.nearest_dist_ft != null ? `Nearest: ${data.nearest_dist_ft} ft` : "Nearest: --";
+              dirPill.textContent = `Path: ${data.free_direction || "--"}`;
+              statusPill.textContent = `${Math.round(data.latency_ms)} ms`;
+              if (data.alerts && data.alerts.length > 0) {
+                const msg = data.alerts[0];
+                alertBanner.textContent = msg;
+                speakMessage(msg);
+              }
+            }
+          } catch (err) {
+            statusPill.textContent = "Net Error";
+            alertBanner.textContent = `Connection error: ${err.message}`;
+          } finally {
+            awaitingResponse = false;
+            if (running) scheduleNextFrame();
+          }
+        },
+        "image/jpeg",
+        0.72
+      );
+    }
+
+    function drawBox(bbox, label, color) {
+      const w = overlay.width;
+      const h = overlay.height;
+      const [x1, y1, x2, y2] = [bbox[0] * w, bbox[1] * h, bbox[2] * w, bbox[3] * h];
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+
+      ctx.font = "bold 14px system-ui, sans-serif";
+      const textWidth = ctx.measureText(label).width + 10;
+      ctx.fillStyle = color;
+      ctx.fillRect(x1, Math.max(0, y1 - 22), textWidth, 22);
+      ctx.fillStyle = "#0b132b";
+      ctx.fillText(label, x1 + 5, Math.max(16, y1 - 6));
+    }
+
+    function drawDetections(data) {
+      if (overlay.width !== overlay.clientWidth || overlay.height !== overlay.clientHeight) {
+        overlay.width = overlay.clientWidth;
+        overlay.height = overlay.clientHeight;
+      }
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+
+      if (data.corridor) {
+        const w = overlay.width;
+        const h = overlay.height;
+        const topY = h * 0.65;
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(data.corridor.left * w, h);
+        ctx.lineTo(data.corridor.left * w, topY);
+        ctx.moveTo(data.corridor.right * w, h);
+        ctx.lineTo(data.corridor.right * w, topY);
+        ctx.stroke();
+      }
+
+      const priorityColors = { high: "#ef4444", medium: "#f59e0b", low: "#facc15" };
+      for (const h of data.hazards || []) {
+        const dist = h.distance_text ? ` ${h.distance_text}` : "";
+        drawBox(h.bbox, `${h.label}${dist}`, priorityColors[h.priority] || "#00e5a3");
+      }
+      for (const s of data.stairs || []) {
+        drawBox(s.bbox, `${s.label} ${s.distance_text || ""}`, "#fb923c");
+      }
+      for (const sh of data.surface_hazards || []) {
+        drawBox(sh.bbox, `${sh.label} ${sh.distance_text || ""}`, "#f43f5e");
+      }
+      for (const d of data.depth_obstacles || []) {
+        drawBox(d.bbox, `obstacle ${d.distance_text || ""}`, "#e879f9");
+      }
+      for (const l of data.traffic_lights || []) {
+        const lightColor = l.state === "red" ? "#ef4444" : l.state === "green" ? "#22c55e" : "#eab308";
+        drawBox(l.bbox, `${l.state.toUpperCase()} LIGHT`, lightColor);
+      }
+      if (data.crosswalk) {
+        drawBox(data.crosswalk.bbox, `CROSSWALK ${data.crosswalk.distance_text || ""}`, "#fde047");
+      }
+    }
+
+    async function start() {
+      // Unlock speechSynthesis on user gesture for mobile browsers.
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const unlock = new SpeechSynthesisUtterance("PathSense ready.");
+        unlock.rate = 1.25;
+        window.speechSynthesis.speak(unlock);
+      }
+      await startCamera();
+      running = true;
+      toggleBtn.textContent = "Stop Navigation";
+      toggleBtn.classList.add("stop");
+      statusPill.textContent = "Live";
+      alertBanner.textContent = "Scanning...";
+      scheduleNextFrame();
+    }
+
+    function stop() {
+      running = false;
+      clearTimeout(sendTimer);
+      awaitingResponse = false;
+      nextAlert = null;
+      if (ws) { ws.close(); ws = null; }
+      if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+      toggleBtn.textContent = "Start Navigation";
+      toggleBtn.classList.remove("stop");
+      statusPill.textContent = "Stopped";
+    }
+
+    toggleBtn.addEventListener("click", () => {
+      if (running) stop();
+      else start().catch((err) => { alertBanner.textContent = `Camera error: ${err.message}`; });
+    });
+
+    muteBtn.addEventListener("click", () => {
+      muted = !muted;
+      muteBtn.textContent = muted ? "Sound: OFF" : "Sound: ON";
+      if (muted && "speechSynthesis" in window) {
+        nextAlert = null;
+        window.speechSynthesis.cancel();
+      }
+    });
+
+    flipBtn.addEventListener("click", async () => {
+      facingMode = facingMode === "environment" ? "user" : "environment";
+      if (running) await startCamera();
+    });
+  </script>
+</body>
+</html>

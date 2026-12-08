@@ -6,3 +6,6 @@ numpy
 pyttsx3
 transformers
 lap
+fastapi
+uvicorn[standard]
+cryptography

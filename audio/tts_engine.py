@@ -6,7 +6,7 @@ import threading
 
 class TTSEngine:
 
-    def __init__(self, rate=1, volume=100):
+    def __init__(self, rate=2, volume=100):
         self.rate = rate
         self.volume = volume
         self._lock = threading.Lock()
@@ -31,8 +31,8 @@ class TTSEngine:
                 $text = [System.Text.Encoding]::Unicode.GetString(
                     [System.Convert]::FromBase64String($b64)
                 )
-                $speaker.SpeakAsyncCancelAll()
-                $null = $speaker.SpeakAsync($text)
+                $speaker.Speak($text)
+                [Console]::WriteLine("DONE")
             }}
         }}
         $speaker.SpeakAsyncCancelAll()
@@ -78,6 +78,8 @@ class TTSEngine:
                 try:
                     self._process.stdin.write(f"SPEAK:{encoded_message}\n")
                     self._process.stdin.flush()
+                    if self._process.stdout is not None:
+                        self._process.stdout.readline()
                 except OSError:
                     pass
 

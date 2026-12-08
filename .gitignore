@@ -1,0 +1,13 @@
+# Virtual environment & Python cache
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Generated local TLS certs for phone HTTPS
+certs/
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db

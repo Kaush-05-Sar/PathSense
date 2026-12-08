@@ -624,8 +624,7 @@ def run_perception_pipeline(
         previous_target_id is not None
         and previous_target_id not in active_track_ids
     ):
-        # Stop alerting immediately when the previous obstacle leaves the frame.
-        speech_worker.cancel(target_id=previous_target_id)
+        # Allow the current sentence to finish, then immediately allow the next obstacle.
         previous_target_id = None
 
     if scene["hazards"]:
@@ -658,7 +657,7 @@ def run_perception_pipeline(
                 speech_worker.announce(
                     warning,
                     target_id=nearest_id,
-                    interrupt=is_new_focus
+                    interrupt=False
                 )
 
     announce_stair_warnings(
@@ -947,7 +946,7 @@ def main():
     frame_processor = FrameProcessor(
         target_width=FRAME_WIDTH,
         target_height=FRAME_HEIGHT,
-        sample_interval=1 if is_webcam else SAMPLE_INTERVAL
+        sample_interval=1
     )
 
     # ----------------------------------------------
@@ -957,7 +956,7 @@ def main():
     object_tracker = ObjectTracker(
         model_path=YOLO_MODEL,
         confidence_threshold=CONFIDENCE_THRESHOLD,
-        image_size=WEBCAM_IMAGE_SIZE if is_webcam else IMAGE_SIZE
+        image_size=WEBCAM_IMAGE_SIZE
     )
 
     # ----------------------------------------------
@@ -1089,11 +1088,14 @@ def main():
         "last_structure_alert": last_structure_alert
     }
 
-    perception_worker = (
-        PerceptionWorker(pipeline_kwargs)
-        if is_webcam
-        else None
-    )
+    perception_worker = PerceptionWorker(pipeline_kwargs)
+
+    video_fps = 30.0
+    if not is_webcam:
+        fps = video.capture.get(cv2.CAP_PROP_FPS)
+        if fps and fps > 0:
+            video_fps = fps
+    playback_start = time.perf_counter()
 
     # ----------------------------------------------
     # MAIN PROCESSING LOOP
@@ -1119,6 +1121,8 @@ def main():
                 timestamp = (
                     time.perf_counter() - webcam_start
                 )
+            elif timestamp <= 0 and frame_id > 1:
+                timestamp = (frame_id - 1) / video_fps
 
             # --------------------------------------
             # FRAME PROCESSING
@@ -1130,18 +1134,6 @@ def main():
                 timestamp
             )
 
-            if processed_data is None:
-
-                cv2.imshow(
-                    "PathSense",
-                    frame.copy()
-                )
-
-                if cv2.waitKey(1) & 0xFF == ord("q"):
-                    break
-
-                continue
-
             frame_rgb = processed_data["frame"]
             frame_bgr = cv2.cvtColor(
                 frame_rgb,
@@ -1150,7 +1142,18 @@ def main():
 
             timestamp = processed_data["timestamp"]
 
-            if is_webcam:
+            if not is_webcam and frame_id == 1:
+                # Prime initial detections on frame 1 and align playback clock.
+                results = run_perception_pipeline(
+                    frame_rgb=frame_rgb,
+                    frame_bgr=frame_bgr,
+                    timestamp=timestamp,
+                    **pipeline_kwargs
+                )
+                with perception_worker._lock:
+                    perception_worker._latest_results = results
+                playback_start = time.perf_counter() - timestamp
+            else:
                 # Non-blocking: submit latest frame and render with most recent results.
                 perception_worker.submit(
                     frame_rgb,
@@ -1158,13 +1161,6 @@ def main():
                     timestamp
                 )
                 results = perception_worker.get_latest_results()
-            else:
-                results = run_perception_pipeline(
-                    frame_rgb=frame_rgb,
-                    frame_bgr=frame_bgr,
-                    timestamp=timestamp,
-                    **pipeline_kwargs
-                )
 
             display_frame = render_display_frame(
                 frame_bgr.copy(),
@@ -1180,7 +1176,13 @@ def main():
                 display_frame
             )
 
-            if cv2.waitKey(1) & 0xFF == ord("q"):
+            if is_webcam:
+                wait_ms = 1
+            else:
+                target_time = playback_start + timestamp
+                wait_ms = max(1, int((target_time - time.perf_counter()) * 1000))
+
+            if cv2.waitKey(wait_ms) & 0xFF == ord("q"):
                 break
 
     except KeyboardInterrupt:
