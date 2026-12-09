@@ -91,12 +91,16 @@ class DepthEstimator:
         camera_height_ft=3.5,
         camera_pitch_deg=16.0,
         horizontal_fov_deg=65.0,
+        vertical_fov_deg=None,
         min_distance_ft=1.0,
         max_distance_ft=80.0,
     ):
         self.camera_height_ft = float(camera_height_ft)
         self.camera_pitch_deg = float(camera_pitch_deg)
         self.horizontal_fov_deg = float(horizontal_fov_deg)
+        self.vertical_fov_deg = (
+            float(vertical_fov_deg) if vertical_fov_deg is not None else None
+        )
         self.min_distance_ft = float(min_distance_ft)
         self.max_distance_ft = float(max_distance_ft)
 
@@ -109,17 +113,21 @@ class DepthEstimator:
         half_hfov_rad = math.radians(self.horizontal_fov_deg / 2.0)
         fx = (frame_w / 2.0) / max(math.tan(half_hfov_rad), 1e-6)
 
-        if original_shape is not None and len(original_shape) >= 2:
-            orig_h, orig_w = original_shape[:2]
-            aspect_wh = orig_w / max(orig_h, 1)
-        elif frame_w != frame_h:
-            aspect_wh = frame_w / max(frame_h, 1)
+        if self.vertical_fov_deg is not None:
+            half_vfov_rad = math.radians(self.vertical_fov_deg / 2.0)
+            fy = (frame_h / 2.0) / max(math.tan(half_vfov_rad), 1e-6)
         else:
-            # Square processed frame without original_shape: assume 4:3 webcam default.
-            aspect_wh = 4.0 / 3.0
+            if original_shape is not None and len(original_shape) >= 2:
+                orig_h, orig_w = original_shape[:2]
+                aspect_wh = orig_w / max(orig_h, 1)
+            elif frame_w != frame_h:
+                aspect_wh = frame_w / max(frame_h, 1)
+            else:
+                # Square processed frame without original_shape: assume 4:3 webcam default.
+                aspect_wh = 4.0 / 3.0
 
-        # Square physical camera pixels: fy_orig == fx_orig, then scaled to frame_h/frame_w.
-        fy = fx * aspect_wh * (frame_h / max(frame_w, 1))
+            # Square physical camera pixels: fy_orig == fx_orig, then scaled to frame_h/frame_w.
+            fy = fx * aspect_wh * (frame_h / max(frame_w, 1))
         return fx, fy
 
     def _clamp_distance(self, distance_ft):
