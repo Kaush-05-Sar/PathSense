@@ -9,7 +9,8 @@ class TTSEngine:
     def __init__(self, rate=2, volume=100):
         self.rate = rate
         self.volume = volume
-        self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self._read_lock = threading.Lock()
         self._process = None
         self._start_process()
         print("PathSense TTS engine initialized.")
@@ -72,28 +73,40 @@ class TTSEngine:
             message.encode("utf-16le")
         ).decode("ascii")
 
-        with self._lock:
+        with self._write_lock:
             self._ensure_process()
             if self._process and self._process.stdin:
                 try:
                     self._process.stdin.write(f"SPEAK:{encoded_message}\n")
                     self._process.stdin.flush()
-                    if self._process.stdout is not None:
-                        self._process.stdout.readline()
+                except OSError:
+                    pass
+        # Keep the worker serial: it waits for this utterance to finish, while
+        # cancel() can still terminate the child process from another thread.
+        with self._read_lock:
+            process = self._process
+            if process and process.stdout is not None:
+                try:
+                    process.stdout.readline()
                 except OSError:
                     pass
 
     def cancel(self):
-        with self._lock:
+        # System.Speech Speak() is synchronous inside PowerShell and cannot
+        # read a CANCEL command until it finishes. Terminating the helper makes
+        # cancellation immediate; the next utterance starts a fresh helper.
+        with self._write_lock:
             if self._process and self._process.poll() is None and self._process.stdin:
                 try:
-                    self._process.stdin.write("CANCEL\n")
-                    self._process.stdin.flush()
-                except OSError:
+                    self._process.kill()
+                    self._process.wait(timeout=0.5)
+                except (OSError, subprocess.TimeoutExpired):
                     pass
+                finally:
+                    self._process = None
 
     def close(self):
-        with self._lock:
+        with self._write_lock:
             if self._process and self._process.poll() is None:
                 try:
                     if self._process.stdin:

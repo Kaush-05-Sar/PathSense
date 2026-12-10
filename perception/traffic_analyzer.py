@@ -1,3 +1,5 @@
+from collections import Counter, deque
+
 import cv2
 import numpy as np
 
@@ -13,6 +15,7 @@ class TrafficAnalyzer:
 
     def __init__(self, depth_estimator=None):
         self.depth_estimator = depth_estimator or DepthEstimator()
+        self._state_history = {}
         print("Traffic analyzer initialized.")
 
     @staticmethod
@@ -127,11 +130,23 @@ class TrafficAnalyzer:
 
     def analyze(self, frame_bgr, tracked_objects, walkable_mask=None, original_shape=None):
         traffic_lights = []
+        active_ids = set()
         for obj in tracked_objects:
             if obj.get("label") != "traffic light":
                 continue
 
-            state = self.classify_traffic_light_color(frame_bgr, obj["bbox"])
+            track_id = obj.get("track_id")
+            raw_state = self.classify_traffic_light_color(frame_bgr, obj["bbox"])
+            state = raw_state
+            if track_id is not None:
+                active_ids.add(track_id)
+                history = self._state_history.setdefault(track_id, deque(maxlen=3))
+                if raw_state != "unknown":
+                    history.append(raw_state)
+                counts = Counter(history)
+                state, count = counts.most_common(1)[0] if counts else ("unknown", 0)
+                if count < 2:
+                    state = "unknown"
             dist_ft = self.depth_estimator.estimate_bbox_distance_ft(
                 obj["bbox"],
                 frame_bgr.shape,
@@ -139,13 +154,17 @@ class TrafficAnalyzer:
                 original_shape=original_shape
             )
             traffic_lights.append({
-                "track_id": obj.get("track_id"),
+                "track_id": track_id,
                 "bbox": obj["bbox"],
                 "state": state,
                 "distance_ft": dist_ft,
                 "distance_text": self.depth_estimator.format_distance_feet(dist_ft) if dist_ft else "",
             })
             obj["light_state"] = state
+
+        for track_id in list(self._state_history):
+            if track_id not in active_ids:
+                del self._state_history[track_id]
 
         crosswalk = self.detect_crosswalk(
             frame_bgr, walkable_mask=walkable_mask, original_shape=original_shape

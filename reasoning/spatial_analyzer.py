@@ -1,4 +1,7 @@
 
+from collections import defaultdict, deque
+from statistics import median
+
 from perception.depth_estimator import DepthEstimator
 
 
@@ -6,6 +9,7 @@ class SpatialAnalyzer:
 
     def __init__(self, depth_estimator=None):
         self.depth_estimator = depth_estimator or DepthEstimator()
+        self._distance_history = defaultdict(lambda: deque(maxlen=5))
         print("Spatial analyzer initialized.")
 
     def get_horizontal_position(self, center_x, image_width):
@@ -73,6 +77,11 @@ class SpatialAnalyzer:
                 label=obj.get("label"),
                 original_shape=original_shape
             )
+            track_id = obj.get("track_id")
+            if distance_ft is not None and track_id is not None:
+                history = self._distance_history[track_id]
+                history.append(float(distance_ft))
+                distance_ft = round(median(history), 1)
             distance_m = (
                 round(distance_ft / DepthEstimator.FEET_PER_METER, 2)
                 if distance_ft is not None
@@ -101,5 +110,10 @@ class SpatialAnalyzer:
             })
 
             spatial_objects.append(spatial_info)
+
+        active_ids = {obj.get("track_id") for obj in tracked_objects}
+        for track_id in list(self._distance_history):
+            if track_id not in active_ids:
+                del self._distance_history[track_id]
 
         return spatial_objects

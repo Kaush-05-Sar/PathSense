@@ -149,6 +149,7 @@ def build_pipeline_state():
         horizontal_fov_deg=getattr(pathsense_app, "HORIZONTAL_FOV_DEG", 65.0),
     )
     speech_collector = BrowserSpeechCollector()
+    traffic_analyzer = TrafficAnalyzer(depth_estimator=depth_estimator)
 
     pipeline_kwargs = {
         "object_tracker": ObjectTracker(
@@ -192,10 +193,11 @@ def build_pipeline_state():
         "last_stair_alert": {},
         "last_surface_alert": {},
         "last_structure_alert": {},
+        "traffic_analyzer": traffic_analyzer,
+        "last_traffic_states": {},
     }
     return {
         "pipeline_kwargs": pipeline_kwargs,
-        "traffic_analyzer": TrafficAnalyzer(depth_estimator=depth_estimator),
         "start_time": time.perf_counter(),
     }
 
@@ -397,12 +399,6 @@ def _infer_decoded_frame(state, raw_bgr):
             timestamp=timestamp,
             original_shape=original_shape,
             **pw,
-        )
-        res["traffic_data"] = state["traffic_analyzer"].analyze(
-            frame_bgr,
-            res["tracked_objects"],
-            walkable_mask=res["path_data"]["walkable_mask"],
-            original_shape=original_shape,
         )
         alerts = pw["speech_worker"].drain_messages()
         return res, alerts

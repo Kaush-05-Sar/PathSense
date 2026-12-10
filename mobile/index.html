@@ -146,9 +146,11 @@
     let awaitingResponse = false;
     let sendTimer = null;
 
-    // Sequential speech: finish each sentence briskly before speaking the latest next one.
+    // Keep browser speech aligned with the newest server result; never retain a
+    // queued announcement after a later frame stops reporting it.
     let isSpeaking = false;
     let nextAlert = null;
+    let speechToken = 0;
 
     function speakMessage(text) {
       if (!text || muted || !("speechSynthesis" in window)) return;
@@ -157,9 +159,11 @@
         return;
       }
       isSpeaking = true;
+      const token = ++speechToken;
       const utter = new SpeechSynthesisUtterance(text);
       utter.rate = 1.25;
       utter.onend = utter.onerror = () => {
+        if (token !== speechToken) return;
         isSpeaking = false;
         if (nextAlert && running && !muted) {
           const pending = nextAlert;
@@ -224,7 +228,15 @@
               if (data.alerts && data.alerts.length > 0) {
                 const msg = data.alerts.join(" ");
                 alertBanner.textContent = data.alerts[0];
+                nextAlert = null;
+                if (isSpeaking) {
+                  speechToken += 1;
+                  window.speechSynthesis.cancel();
+                  isSpeaking = false;
+                }
                 speakMessage(msg);
+              } else {
+                nextAlert = null;
               }
             }
           } catch (err) {
@@ -354,6 +366,8 @@
       if (ws) { ws.close(); ws = null; }
       if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
       if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      speechToken += 1;
+      isSpeaking = false;
       ctx.clearRect(0, 0, overlay.width, overlay.height);
       toggleBtn.textContent = "Start Navigation";
       toggleBtn.classList.remove("stop");
@@ -370,6 +384,8 @@
       muteBtn.textContent = muted ? "Sound: OFF" : "Sound: ON";
       if (muted && "speechSynthesis" in window) {
         nextAlert = null;
+        speechToken += 1;
+        isSpeaking = false;
         window.speechSynthesis.cancel();
       }
     });

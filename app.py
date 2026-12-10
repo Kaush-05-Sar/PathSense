@@ -17,6 +17,7 @@ from perception.stair_detector import StairDetector
 from perception.surface_hazard_detector import SurfaceHazardDetector
 from perception.depth_estimator import DepthEstimator
 from perception.structure_analyzer import StructureAnalyzer
+from perception.traffic_analyzer import TrafficAnalyzer
 
 from reasoning.spatial_analyzer import SpatialAnalyzer
 from reasoning.motion_analyzer import MotionAnalyzer
@@ -521,6 +522,25 @@ def announce_structure_warnings(
                 break
 
 
+def announce_traffic_light_states(traffic_data, speech_worker, last_states):
+    """Speak confirmed traffic-light colors once per state change."""
+    lights = traffic_data.get("traffic_lights", []) if traffic_data else []
+    active_ids = set()
+    for light in lights:
+        track_id = light.get("track_id")
+        key = track_id if track_id is not None else tuple(light.get("bbox", ()))
+        active_ids.add(key)
+        state = light.get("state", "unknown")
+        if state not in ("red", "yellow", "green"):
+            continue
+        if last_states.get(key) != state:
+            speech_worker.announce(f"Traffic light is {state}.")
+            last_states[key] = state
+    for key in list(last_states):
+        if key not in active_ids:
+            del last_states[key]
+
+
 # --------------------------------------------------
 # REAL-TIME PERCEPTION & RENDERING HELPERS
 # --------------------------------------------------
@@ -546,10 +566,23 @@ def run_perception_pipeline(
     last_stair_alert,
     last_surface_alert,
     last_structure_alert,
-    original_shape=None
+    traffic_analyzer=None,
+    last_traffic_states=None,
+    original_shape=None,
+    frame_captured_at=None
 ):
     tracked_objects = object_tracker.track(frame_rgb)
     path_data = path_segmenter.segment(frame_rgb)
+    traffic_data = (
+        traffic_analyzer.analyze(
+            frame_bgr,
+            tracked_objects,
+            walkable_mask=path_data["walkable_mask"],
+            original_shape=original_shape,
+        )
+        if traffic_analyzer is not None
+        else {"traffic_lights": [], "crosswalk": None}
+    )
     stair_detections = stair_detector.detect(
         frame_bgr,
         original_shape=original_shape
@@ -631,10 +664,20 @@ def run_perception_pipeline(
         previous_target_id is not None
         and previous_target_id not in active_track_ids
     ):
-        # Allow the current sentence to finish, then immediately allow the next obstacle.
+        # Stop an alert as soon as its tracked object disappears.
+        speech_worker.cancel(target_id=previous_target_id)
         previous_target_id = None
 
-    if scene["hazards"]:
+    # A slow inference result must never start a new spoken alert after its
+    # source frame has fallen behind the live camera/video.
+    alerts_current = (
+        frame_captured_at is None
+        or time.perf_counter() - frame_captured_at <= 1.0
+    )
+    if not alerts_current:
+        speech_worker.cancel()
+
+    if alerts_current and scene["hazards"]:
         # Focus on the nearest-proximity obstacle in the current frame.
         nearest_hazard = max(
             scene["hazards"],
@@ -667,29 +710,35 @@ def run_perception_pipeline(
                     interrupt=False
                 )
 
-    announce_stair_warnings(
-        stair_detections=scene["stair_detections"],
-        speech_worker=speech_worker,
-        warning_generator=warning_generator,
-        timestamp=timestamp,
-        last_stair_alert=last_stair_alert
-    )
+    if alerts_current:
+        announce_stair_warnings(
+            stair_detections=scene["stair_detections"],
+            speech_worker=speech_worker,
+            warning_generator=warning_generator,
+            timestamp=timestamp,
+            last_stair_alert=last_stair_alert
+        )
 
-    announce_surface_hazards(
-        detections=scene["surface_hazards"],
-        speech_worker=speech_worker,
-        warning_generator=warning_generator,
-        timestamp=timestamp,
-        last_surface_alert=last_surface_alert
-    )
+        announce_surface_hazards(
+            detections=scene["surface_hazards"],
+            speech_worker=speech_worker,
+            warning_generator=warning_generator,
+            timestamp=timestamp,
+            last_surface_alert=last_surface_alert
+        )
 
-    announce_structure_warnings(
-        structure_data=structure_data,
-        speech_worker=speech_worker,
-        warning_generator=warning_generator,
-        timestamp=timestamp,
-        last_structure_alert=last_structure_alert
-    )
+        announce_structure_warnings(
+            structure_data=structure_data,
+            speech_worker=speech_worker,
+            warning_generator=warning_generator,
+            timestamp=timestamp,
+            last_structure_alert=last_structure_alert
+        )
+        announce_traffic_light_states(
+            traffic_data,
+            speech_worker,
+            last_traffic_states if last_traffic_states is not None else {},
+        )
 
     return {
         "tracked_objects": tracked_objects,
@@ -699,6 +748,7 @@ def run_perception_pipeline(
         "stair_detections": stair_detections,
         "surface_hazards": surface_hazards,
         "structure_data": structure_data,
+        "traffic_data": traffic_data,
         "scene": scene
     }
 
@@ -879,6 +929,7 @@ class PerceptionWorker:
         self._new_frame_event = threading.Event()
         self._pending_frame = None
         self._latest_results = None
+        self._latest_result_time = 0.0
         self._running = True
         self._thread = threading.Thread(
             target=self._run,
@@ -888,11 +939,19 @@ class PerceptionWorker:
 
     def submit(self, frame_rgb, frame_bgr, timestamp, original_shape=None):
         with self._lock:
-            self._pending_frame = (frame_rgb, frame_bgr, timestamp, original_shape)
+            self._pending_frame = (
+                frame_rgb, frame_bgr, timestamp, original_shape,
+                time.perf_counter()
+            )
         self._new_frame_event.set()
 
     def get_latest_results(self):
         with self._lock:
+            if (
+                self._latest_results is not None
+                and time.perf_counter() - self._latest_result_time > 1.0
+            ):
+                return None
             return self._latest_results
 
     def _run(self):
@@ -908,17 +967,19 @@ class PerceptionWorker:
             if item is None:
                 continue
 
-            frame_rgb, frame_bgr, timestamp, original_shape = item
+            frame_rgb, frame_bgr, timestamp, original_shape, captured_at = item
             results = run_perception_pipeline(
                 frame_rgb=frame_rgb,
                 frame_bgr=frame_bgr,
                 timestamp=timestamp,
                 original_shape=original_shape,
+                frame_captured_at=captured_at,
                 **self.pipeline_kwargs
             )
 
             with self._lock:
                 self._latest_results = results
+                self._latest_result_time = captured_at
 
     def stop(self):
         self._running = False
@@ -984,6 +1045,7 @@ def main():
         camera_pitch_deg=CAMERA_PITCH_DEG,
         horizontal_fov_deg=HORIZONTAL_FOV_DEG
     )
+    traffic_analyzer = TrafficAnalyzer(depth_estimator=depth_estimator)
 
     structure_analyzer = StructureAnalyzer(
         depth_estimator=depth_estimator,
@@ -1065,6 +1127,7 @@ def main():
     last_stair_alert = {}
     last_surface_alert = {}
     last_structure_alert = {}
+    last_traffic_states = {}
 
     # Start webcam timing after model initialization.
     webcam_start = time.perf_counter()
@@ -1093,7 +1156,9 @@ def main():
         "speech_worker": speech_worker,
         "last_stair_alert": last_stair_alert,
         "last_surface_alert": last_surface_alert,
-        "last_structure_alert": last_structure_alert
+        "last_structure_alert": last_structure_alert,
+        "traffic_analyzer": traffic_analyzer,
+        "last_traffic_states": last_traffic_states,
     }
 
     perception_worker = PerceptionWorker(pipeline_kwargs)
@@ -1122,6 +1187,7 @@ def main():
             if frame is None:
 
                 print("Video stream ended.")
+                speech_worker.cancel()
                 break
 
             if is_webcam:
@@ -1158,6 +1224,7 @@ def main():
                     frame_bgr=frame_bgr,
                     timestamp=timestamp,
                     original_shape=original_shape,
+                    frame_captured_at=time.perf_counter(),
                     **pipeline_kwargs
                 )
                 with perception_worker._lock:
