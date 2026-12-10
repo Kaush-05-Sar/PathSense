@@ -3,6 +3,7 @@ import datetime
 import ipaddress
 import os
 import socket
+import sys
 import threading
 import time
 from pathlib import Path
@@ -49,6 +50,8 @@ class BrowserSpeechCollector:
             return
         with self._lock:
             self.active_target_id = target_id
+            if interrupt:
+                self._pending_messages.clear()
             self._pending_messages.append(message)
 
     def cancel(self, target_id=None):
@@ -75,13 +78,25 @@ def get_lan_ip():
         return "127.0.0.1"
 
 
+def _cert_has_ip(cert_path, ip_str):
+    try:
+        from cryptography import x509
+
+        cert = x509.load_pem_x509_certificate(Path(cert_path).read_bytes())
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+        ips = {str(addr) for addr in san.value.get_values_for_type(x509.IPAddress)}
+        return ip_str in ips
+    except Exception:
+        return False
+
+
 def ensure_self_signed_cert(lan_ip):
     """Create a self-signed TLS cert so mobile browsers allow camera over LAN."""
     CERTS_DIR.mkdir(exist_ok=True)
     cert_path = CERTS_DIR / "cert.pem"
     key_path = CERTS_DIR / "key.pem"
 
-    if cert_path.exists() and key_path.exists():
+    if cert_path.exists() and key_path.exists() and _cert_has_ip(cert_path, lan_ip):
         return str(cert_path), str(key_path)
 
     from cryptography import x509
@@ -129,9 +144,9 @@ def ensure_self_signed_cert(lan_ip):
 
 def build_pipeline_state():
     depth_estimator = DepthEstimator(
-        camera_height_ft=pathsense_app.CAMERA_HEIGHT_FT,
-        camera_pitch_deg=pathsense_app.CAMERA_PITCH_DEG,
-        vertical_fov_deg=pathsense_app.VERTICAL_FOV_DEG,
+        camera_height_ft=getattr(pathsense_app, "CAMERA_HEIGHT_FT", 3.5),
+        camera_pitch_deg=getattr(pathsense_app, "CAMERA_PITCH_DEG", 16.0),
+        horizontal_fov_deg=getattr(pathsense_app, "HORIZONTAL_FOV_DEG", 65.0),
     )
     speech_collector = BrowserSpeechCollector()
 
@@ -181,6 +196,7 @@ def build_pipeline_state():
     return {
         "pipeline_kwargs": pipeline_kwargs,
         "traffic_analyzer": TrafficAnalyzer(depth_estimator=depth_estimator),
+        "start_time": time.perf_counter(),
     }
 
 
@@ -241,6 +257,40 @@ def serialize_results(results, alerts, latency_ms, width, height):
         for s in results.get("surface_hazards", [])
     ]
 
+    walls = [
+        {
+            "label": w.get("label", "wall"),
+            "wall_role": w.get("wall_role", "side_wall"),
+            "is_blocking": bool(w.get("is_blocking", False)),
+            "bbox": _norm_bbox(w["bbox"], width, height),
+            "distance_ft": w.get("distance_ft"),
+            "distance_text": w.get("distance_text", ""),
+        }
+        for w in structure.get("walls", [])
+    ]
+
+    corners = [
+        {
+            "label": c.get("label", "corner"),
+            "corner_type": c.get("corner_type", "corner"),
+            "bbox": _norm_bbox(c["bbox"], width, height),
+            "distance_ft": c.get("distance_ft"),
+            "distance_text": c.get("distance_text", ""),
+        }
+        for c in structure.get("corners", [])
+    ]
+
+    turns = [
+        {
+            "label": t.get("label"),
+            "direction": t.get("direction", "unknown"),
+            "bbox": _norm_bbox(t["bbox"], width, height),
+            "distance_ft": t.get("distance_ft"),
+            "distance_text": t.get("distance_text", ""),
+        }
+        for t in structure.get("turns", [])
+    ]
+
     depth_obs = [
         {
             "label": "obstacle",
@@ -253,12 +303,12 @@ def serialize_results(results, alerts, latency_ms, width, height):
 
     lights = [
         {
-            "state": l.get("state", "unknown"),
-            "bbox": _norm_bbox(l["bbox"], width, height),
-            "distance_text": l.get("distance_text", ""),
+            "state": light.get("state", "unknown"),
+            "bbox": _norm_bbox(light["bbox"], width, height),
+            "distance_text": light.get("distance_text", ""),
         }
-        for l in traffic.get("traffic_lights", [])
-        if l.get("state") != "unknown"
+        for light in traffic.get("traffic_lights", [])
+        if light.get("state") != "unknown"
     ]
 
     crosswalk = traffic.get("crosswalk", {})
@@ -284,8 +334,10 @@ def serialize_results(results, alerts, latency_ms, width, height):
             scene.get("hazards", [])
             + results.get("stair_detections", [])
             + results.get("surface_hazards", [])
+            + results.get("depth_obstacles", [])
             + structure.get("walls", [])
             + structure.get("corners", [])
+            + structure.get("turns", [])
         )
         if item.get("distance_ft") is not None
     ]
@@ -295,6 +347,9 @@ def serialize_results(results, alerts, latency_ms, width, height):
         "hazards": hazards,
         "stairs": stairs,
         "surface_hazards": surface,
+        "walls": walls,
+        "corners": corners,
+        "turns": turns,
         "depth_obstacles": depth_obs,
         "traffic_lights": lights,
         "crosswalk": crosswalk_payload,
@@ -308,19 +363,49 @@ def serialize_results(results, alerts, latency_ms, width, height):
 
 
 app = FastAPI(title="PathSense Mobile Server")
-app.mount("/static", StaticFiles(directory=str(MOBILE_DIR)), name="static")
+if MOBILE_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(MOBILE_DIR)), name="static")
 
 _pipeline_state = None
-_pipeline_lock = threading.Lock()
+_init_lock = threading.Lock()
+_infer_lock = threading.Lock()
 
 
 def get_pipeline_state():
     global _pipeline_state
     if _pipeline_state is None:
-        with _pipeline_lock:
+        with _init_lock:
             if _pipeline_state is None:
                 _pipeline_state = build_pipeline_state()
     return _pipeline_state
+
+
+def _infer_decoded_frame(state, raw_bgr):
+    original_shape = raw_bgr.shape[:2]
+    frame_bgr = cv2.resize(
+        raw_bgr,
+        (pathsense_app.FRAME_WIDTH, pathsense_app.FRAME_HEIGHT),
+    )
+    frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+    timestamp = time.perf_counter() - state["start_time"]
+
+    with _infer_lock:
+        pw = state["pipeline_kwargs"]
+        res = pathsense_app.run_perception_pipeline(
+            frame_rgb=frame_rgb,
+            frame_bgr=frame_bgr,
+            timestamp=timestamp,
+            original_shape=original_shape,
+            **pw,
+        )
+        res["traffic_data"] = state["traffic_analyzer"].analyze(
+            frame_bgr,
+            res["tracked_objects"],
+            walkable_mask=res["path_data"]["walkable_mask"],
+            original_shape=original_shape,
+        )
+        alerts = pw["speech_worker"].drain_messages()
+        return res, alerts
 
 
 @app.get("/")
@@ -336,38 +421,17 @@ async def health():
 @app.post("/analyze")
 async def analyze_frame(request: Request):
     frame_bytes = await request.body()
-    np_buf = np.frombuffer(frame_bytes, dtype=np.uint8)
-    frame_bgr = cv2.imdecode(np_buf, cv2.IMREAD_COLOR)
-    if frame_bgr is None:
-        return {"error": "invalid_frame"}
+    if not frame_bytes:
+        return {"error": "empty_frame"}
 
-    frame_bgr = cv2.resize(
-        frame_bgr,
-        (pathsense_app.FRAME_WIDTH, pathsense_app.FRAME_HEIGHT),
-    )
-    frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+    np_buf = np.frombuffer(frame_bytes, dtype=np.uint8)
+    raw_bgr = cv2.imdecode(np_buf, cv2.IMREAD_COLOR)
+    if raw_bgr is None:
+        return {"error": "invalid_frame"}
 
     state = await asyncio.to_thread(get_pipeline_state)
     t0 = time.perf_counter()
-
-    def _infer():
-        with _pipeline_lock:
-            pw = state["pipeline_kwargs"]
-            res = pathsense_app.run_perception_pipeline(
-                frame_rgb=frame_rgb,
-                frame_bgr=frame_bgr,
-                timestamp=time.perf_counter(),
-                **pw,
-            )
-            res["traffic_data"] = state["traffic_analyzer"].analyze(
-                frame_bgr,
-                res["tracked_objects"],
-                walkable_mask=res["path_data"]["walkable_mask"],
-            )
-            alerts = pw["speech_worker"].drain_messages()
-            return res, alerts
-
-    results, alerts = await asyncio.to_thread(_infer)
+    results, alerts = await asyncio.to_thread(_infer_decoded_frame, state, raw_bgr)
     latency_ms = (time.perf_counter() - t0) * 1000.0
 
     return serialize_results(
@@ -384,53 +448,51 @@ async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     print("Phone connected to /ws")
     state = await asyncio.to_thread(get_pipeline_state)
-    start_time = time.perf_counter()
+
+    latest_queue = asyncio.Queue(maxsize=1)
+
+    async def _reader():
+        try:
+            while True:
+                msg = await websocket.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    break
+                data = msg.get("bytes")
+                if not data:
+                    continue
+                if latest_queue.full():
+                    try:
+                        latest_queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                await latest_queue.put(data)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            if latest_queue.full():
+                try:
+                    latest_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            await latest_queue.put(None)
+
+    reader_task = asyncio.create_task(_reader())
 
     try:
         while True:
-            frame_bytes = await websocket.receive_bytes()
-            # Drain any queued frames so we only process the newest one.
-            while True:
-                try:
-                    frame_bytes = await asyncio.wait_for(
-                        websocket.receive_bytes(),
-                        timeout=0.001,
-                    )
-                except asyncio.TimeoutError:
-                    break
+            frame_bytes = await latest_queue.get()
+            if frame_bytes is None:
+                break
 
             np_buf = np.frombuffer(frame_bytes, dtype=np.uint8)
-            frame_bgr = cv2.imdecode(np_buf, cv2.IMREAD_COLOR)
-            if frame_bgr is None:
+            raw_bgr = cv2.imdecode(np_buf, cv2.IMREAD_COLOR)
+            if raw_bgr is None:
                 continue
 
-            frame_bgr = cv2.resize(
-                frame_bgr,
-                (pathsense_app.FRAME_WIDTH, pathsense_app.FRAME_HEIGHT),
-            )
-            frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-            timestamp = time.perf_counter() - start_time
-
             t0 = time.perf_counter()
-
-            def _infer():
-                with _pipeline_lock:
-                    pw = state["pipeline_kwargs"]
-                    res = pathsense_app.run_perception_pipeline(
-                        frame_rgb=frame_rgb,
-                        frame_bgr=frame_bgr,
-                        timestamp=timestamp,
-                        **pw,
-                    )
-                    res["traffic_data"] = state["traffic_analyzer"].analyze(
-                        frame_bgr,
-                        res["tracked_objects"],
-                        walkable_mask=res["path_data"]["walkable_mask"],
-                    )
-                    alerts = pw["speech_worker"].drain_messages()
-                    return res, alerts
-
-            results, alerts = await asyncio.to_thread(_infer)
+            results, alerts = await asyncio.to_thread(
+                _infer_decoded_frame, state, raw_bgr
+            )
             latency_ms = (time.perf_counter() - t0) * 1000.0
 
             payload = serialize_results(
@@ -441,13 +503,18 @@ async def websocket_endpoint(websocket: WebSocket):
                 pathsense_app.FRAME_HEIGHT,
             )
             await websocket.send_json(payload)
-
     except WebSocketDisconnect:
         pass
+    finally:
+        reader_task.cancel()
+        try:
+            await reader_task
+        except asyncio.CancelledError:
+            pass
 
 
 if __name__ == "__main__":
-    no_ssl = "--no-ssl" in os.sys.argv
+    no_ssl = "--no-ssl" in sys.argv
     port = int(os.environ.get("PATHSENSE_PORT", "8000"))
     lan_ip = get_lan_ip()
 

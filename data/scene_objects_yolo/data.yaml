@@ -1,0 +1,8 @@
+path: C:/Users/Kaushiki/Documents/Documents/College/7th semester/PathSense/data/scene_objects_yolo
+train: images/train
+val: images/val
+test: images/test
+nc: 2
+names:
+  0: tree
+  1: lighting pole

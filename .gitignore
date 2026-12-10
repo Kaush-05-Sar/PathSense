@@ -4,6 +4,14 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# Downloaded and generated training data (keep local, don't commit datasets)
+data/*_dataset.zip
+data/*_dataset/
+data/scene_objects_yolo/annotated_dataset.zip
+data/scene_objects_yolo/source/
+data/scene_objects_yolo/images/
+data/scene_objects_yolo/labels/
+
 # Generated local TLS certs for phone HTTPS
 certs/
 

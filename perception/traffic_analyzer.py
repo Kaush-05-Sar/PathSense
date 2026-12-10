@@ -55,7 +55,7 @@ class TrafficAnalyzer:
 
         return best_color
 
-    def detect_crosswalk(self, frame_bgr, walkable_mask=None):
+    def detect_crosswalk(self, frame_bgr, walkable_mask=None, original_shape=None):
         """
         Detect zebra crosswalk striping in the lower walkable region of the frame.
         """
@@ -111,7 +111,9 @@ class TrafficAnalyzer:
         y2 = max(b[3] for b in stripe_boxes)
         bbox = [x1, y1, x2, y2]
 
-        dist_ft = self.depth_estimator.estimate_ground_point_distance_ft(y2, h)
+        dist_ft = self.depth_estimator.estimate_ground_point_distance_ft(
+            y2, h, frame_width=w, original_shape=original_shape
+        )
         if dist_ft is not None:
             dist_ft = round(dist_ft, 1)
 
@@ -123,7 +125,7 @@ class TrafficAnalyzer:
             "distance_text": self.depth_estimator.format_distance_feet(dist_ft) if dist_ft else "",
         }
 
-    def analyze(self, frame_bgr, tracked_objects, walkable_mask=None):
+    def analyze(self, frame_bgr, tracked_objects, walkable_mask=None, original_shape=None):
         traffic_lights = []
         for obj in tracked_objects:
             if obj.get("label") != "traffic light":
@@ -133,7 +135,8 @@ class TrafficAnalyzer:
             dist_ft = self.depth_estimator.estimate_bbox_distance_ft(
                 obj["bbox"],
                 frame_bgr.shape,
-                label="traffic light"
+                label="traffic light",
+                original_shape=original_shape
             )
             traffic_lights.append({
                 "track_id": obj.get("track_id"),
@@ -144,7 +147,9 @@ class TrafficAnalyzer:
             })
             obj["light_state"] = state
 
-        crosswalk = self.detect_crosswalk(frame_bgr, walkable_mask=walkable_mask)
+        crosswalk = self.detect_crosswalk(
+            frame_bgr, walkable_mask=walkable_mask, original_shape=original_shape
+        )
 
         return {
             "traffic_lights": traffic_lights,

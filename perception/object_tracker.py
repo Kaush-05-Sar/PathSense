@@ -1,4 +1,6 @@
 
+from pathlib import Path
+
 import cv2
 from ultralytics import YOLO
 
@@ -16,9 +18,24 @@ class ObjectTracker:
         self.confidence_threshold = confidence_threshold
         self.image_size = image_size
 
+        # Keep the general COCO model and load the custom street-scene model
+        # alongside it once training has produced its checkpoint.
+        scene_model_path = (
+            Path(__file__).resolve().parents[1]
+            / "runs"
+            / "detect"
+            / "scene_objects"
+            / "yolov8n_scene_objects"
+            / "weights"
+            / "best.pt"
+        )
+        self.scene_model = YOLO(str(scene_model_path)) if scene_model_path.is_file() else None
+
         # Navigation-relevant COCO classes.
         self.allowed_classes = {
             "person",
+            "dog",
+            "cat",
             "bicycle",
             "car",
             "motorcycle",
@@ -101,6 +118,30 @@ class ObjectTracker:
                         int(y2)
                     ]
                 })
+
+        if self.scene_model is not None:
+            scene_results = self.scene_model.track(
+                source=frame_bgr,
+                persist=True,
+                tracker="bytetrack.yaml",
+                conf=self.confidence_threshold,
+                imgsz=self.image_size,
+                device="cpu",
+                verbose=False,
+            )
+            for result in scene_results:
+                if result.boxes is None or result.boxes.id is None:
+                    continue
+                for box in result.boxes:
+                    x1, y1, x2, y2 = box.xyxy[0].tolist()
+                    class_id = int(box.cls[0].item())
+                    tracked_objects.append({
+                        "track_id": 1000000 + int(box.id[0].item()),
+                        "class_id": len(self.model.names) + class_id,
+                        "label": self.scene_model.names[class_id],
+                        "confidence": float(box.conf[0].item()),
+                        "bbox": [int(x1), int(y1), int(x2), int(y2)],
+                    })
 
         return tracked_objects
 

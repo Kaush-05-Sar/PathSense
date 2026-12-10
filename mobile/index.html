@@ -36,7 +36,7 @@
       inset: 0;
       width: 100%;
       height: 100%;
-      object-fit: cover;
+      object-fit: contain;
     }
     .hud-top {
       position: absolute;
@@ -194,9 +194,13 @@
         scheduleNextFrame();
         return;
       }
-      captureCanvas.width = 480;
-      captureCanvas.height = 480;
-      captureCtx.drawImage(video, 0, 0, 480, 480);
+      const maxSide = 640;
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      const scale = Math.min(1, maxSide / Math.max(vw, vh));
+      captureCanvas.width = Math.max(1, Math.round(vw * scale));
+      captureCanvas.height = Math.max(1, Math.round(vh * scale));
+      captureCtx.drawImage(video, 0, 0, captureCanvas.width, captureCanvas.height);
       awaitingResponse = true;
       captureCanvas.toBlob(
         async (blob) => {
@@ -218,8 +222,8 @@
               dirPill.textContent = `Path: ${data.free_direction || "--"}`;
               statusPill.textContent = `${Math.round(data.latency_ms)} ms`;
               if (data.alerts && data.alerts.length > 0) {
-                const msg = data.alerts[0];
-                alertBanner.textContent = msg;
+                const msg = data.alerts.join(" ");
+                alertBanner.textContent = data.alerts[0];
                 speakMessage(msg);
               }
             }
@@ -236,10 +240,30 @@
       );
     }
 
+    function getVideoRenderRect() {
+      const cw = overlay.width;
+      const ch = overlay.height;
+      const vw = video.videoWidth || cw;
+      const vh = video.videoHeight || ch;
+      const scale = Math.min(cw / vw, ch / vh);
+      const rw = vw * scale;
+      const rh = vh * scale;
+      return {
+        x: (cw - rw) / 2,
+        y: (ch - rh) / 2,
+        w: rw,
+        h: rh,
+      };
+    }
+
     function drawBox(bbox, label, color) {
-      const w = overlay.width;
-      const h = overlay.height;
-      const [x1, y1, x2, y2] = [bbox[0] * w, bbox[1] * h, bbox[2] * w, bbox[3] * h];
+      const r = getVideoRenderRect();
+      const [x1, y1, x2, y2] = [
+        r.x + bbox[0] * r.w,
+        r.y + bbox[1] * r.h,
+        r.x + bbox[2] * r.w,
+        r.y + bbox[3] * r.h,
+      ];
       ctx.strokeStyle = color;
       ctx.lineWidth = 3;
       ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
@@ -260,16 +284,15 @@
       ctx.clearRect(0, 0, overlay.width, overlay.height);
 
       if (data.corridor) {
-        const w = overlay.width;
-        const h = overlay.height;
-        const topY = h * 0.65;
+        const r = getVideoRenderRect();
+        const topY = r.y + r.h * 0.65;
         ctx.strokeStyle = "#38bdf8";
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.moveTo(data.corridor.left * w, h);
-        ctx.lineTo(data.corridor.left * w, topY);
-        ctx.moveTo(data.corridor.right * w, h);
-        ctx.lineTo(data.corridor.right * w, topY);
+        ctx.moveTo(r.x + data.corridor.left * r.w, r.y + r.h);
+        ctx.lineTo(r.x + data.corridor.left * r.w, topY);
+        ctx.moveTo(r.x + data.corridor.right * r.w, r.y + r.h);
+        ctx.lineTo(r.x + data.corridor.right * r.w, topY);
         ctx.stroke();
       }
 
@@ -283,6 +306,16 @@
       }
       for (const sh of data.surface_hazards || []) {
         drawBox(sh.bbox, `${sh.label} ${sh.distance_text || ""}`, "#f43f5e");
+      }
+      for (const w of data.walls || []) {
+        const wLabel = w.is_blocking ? "WALL AHEAD" : "WALL";
+        drawBox(w.bbox, `${wLabel} ${w.distance_text || ""}`, "#d946ef");
+      }
+      for (const c of data.corners || []) {
+        drawBox(c.bbox, `CORNER ${c.distance_text || ""}`, "#2dd4bf");
+      }
+      for (const t of data.turns || []) {
+        drawBox(t.bbox, `${(t.label || "turn").replace("_", " ").toUpperCase()} ${t.distance_text || ""}`, "#22d3ee");
       }
       for (const d of data.depth_obstacles || []) {
         drawBox(d.bbox, `obstacle ${d.distance_text || ""}`, "#e879f9");
